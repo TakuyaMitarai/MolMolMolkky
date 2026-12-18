@@ -21,6 +21,7 @@
 import { GASHA, LOW_FLY, HIGH_FLY, isRated } from './throwTypes.js'
 import { collateralOf } from './physics.js'
 import { modelsFor } from './learning.js'
+import { buildFlights } from './flight.js'
 
 const SHRINK_M = 10
 const MOVE_K = 5
@@ -210,6 +211,9 @@ export function buildAverageSkill(users = []) {
 export function skillsForGame(game, users = [], modelSet = null) {
   const average = buildAverageSkill(users)
   average.learned = modelsFor(modelSet, null)
+  // where fallen pins land: everyone's recorded moves, shared by every thrower
+  const flights = buildFlights(users)
+  average.flights = flights
   const map = new Map()
   for (const team of game?.teams ?? []) {
     for (const p of team.players) {
@@ -220,6 +224,7 @@ export function skillsForGame(game, users = [], modelSet = null) {
       }
       const sk = buildSkill(user.throwRecords, average)
       sk.learned = modelsFor(modelSet, user.name)
+      sk.flights = flights
       map.set(p.id, sk)
     }
   }

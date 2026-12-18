@@ -2,6 +2,8 @@
 // Demo: candidate throws ranked by win rate, to compare. Tapping one rings
 // its target on the map in the dock (emits `target` with its pins).
 // The list shows three different targets, each with its best throw type.
+// The win rates come from a Monte Carlo tree search that is still running
+// while `progress.done` is false — the list fills in and settles as it goes.
 // The aim is not chosen here: it is asked after the pins are entered.
 // The first throw of a game is always a break (ガシャ), so no candidates then.
 import { computed, ref, watch } from 'vue'
@@ -10,7 +12,8 @@ import { actionLabel, distinctTargets } from '../lib/strategy.js'
 
 const props = defineProps({
   field: { type: Array, required: true },
-  candidates: { type: Array, required: true }, // from recommend()
+  candidates: { type: Array, required: true }, // from the search (lib/mcts.js), best first
+  progress: { type: Object, default: null }, // { id, iterations, total, done, clear }
   opening: { type: Boolean, default: false },
 })
 const emit = defineEmits(['adjust', 'target'])
@@ -19,10 +22,18 @@ const emit = defineEmits(['adjust', 'target'])
 // one when another type is only within noise of it
 const top = computed(() => distinctTargets(props.candidates, 3))
 const viewing = ref(0)
+// a new search (another turn) starts from the best candidate again
 watch(
-  () => props.candidates,
+  () => props.progress?.id,
   () => (viewing.value = 0)
 )
+const status = computed(() => {
+  const p = props.progress
+  if (!p) return ''
+  const n = p.iterations.toLocaleString('ja-JP')
+  if (!p.done) return `探索中 ${n}回`
+  return p.clear ? `${n}回で決着（差がはっきりした）` : `${n}回 探索`
+})
 const target = computed(() => (props.opening ? [] : top.value[viewing.value]?.action.pins ?? []))
 watch(target, (pins) => emit('target', pins), { immediate: true })
 
@@ -41,6 +52,9 @@ const pct = (p) => `${Math.round(p * 100)}`
       <header class="fc-head">
         <h3>候補</h3>
         <span class="fc-sub">勝率の高い順。タップで下の地図に印</span>
+        <span v-if="status" :class="['fc-status', 'num', { running: progress && !progress.done }]" role="status">
+          {{ status }}
+        </span>
       </header>
       <ol v-if="top.length" class="cands">
         <li v-for="(c, i) in top" :key="c.action.kind + c.action.type + c.action.pins.join('-')">
@@ -56,7 +70,7 @@ const pct = (p) => `${Math.round(p * 100)}`
             </span>
             <span class="c-win">
               <b class="num">{{ pct(c.winProb) }}<small>%</small></b>
-              <small>勝率</small>
+              <small>{{ c.searched === false ? '目安' : '勝率' }}</small>
             </span>
           </button>
         </li>
@@ -91,6 +105,15 @@ const pct = (p) => `${Math.round(p * 100)}`
 .fc-sub {
   font-size: 0.75rem;
   color: var(--ink-2);
+}
+.fc-status {
+  margin-left: auto;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.fc-status.running {
+  color: var(--navy);
 }
 .opening {
   padding: 0 4px;

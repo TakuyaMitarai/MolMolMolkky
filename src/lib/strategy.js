@@ -1,15 +1,10 @@
-// Strategy recommendation for the demo — a simplified version of level L3 in
-// the requirements: for every candidate throw, play the game forward many
-// times (Monte Carlo) and count how often the current team wins this game
-// (50 exactly, or last team standing; the running total does not count).
+// The strategy simulation for the demo: one throw at a time, with the learned
+// models (lib/learning.js) and where the fallen pins land (lib/flight.js), the
+// candidate throws, and how the results are named. The search over whole
+// games — Monte Carlo tree search, played out to an exact 50 — is lib/mcts.js.
 //
-//   - the candidate is the first throw; after it every thrower (us included)
-//     follows a simple greedy rule
-//   - the look-ahead stops after our own 3rd throw (opponents' turns in between
-//     are played); unfinished games are scored by a heuristic
 //   - all geometry uses ground coordinates with the throwing position at (0, 0)
-//   - every candidate is played with the same random numbers (from a fixed
-//     seed per game state), so differences between candidates are not noise
+//   - the state: pin positions, scores, misses in a row, who is out
 //
 // One throw (methodology: §8 of the requirements). Every aimed throw ends in
 // one of three ways, with probabilities from the learned models (lib/learning.js;
@@ -46,9 +41,7 @@ import {
   GATE,
 } from './learning.js'
 
-const TARGET = 50
-const OWN_THROWS = 3
-const MAX_THROWS = 40
+export const TARGET = 50
 const FAR_LEARN = GATE + PIN_SPACING // quick box test before the exact gap
 const MIN_TOTAL_FOR_SHARE = 300 // throws recorded before rare types are dropped
 const MIN_TYPE_SHARE = 0.01 // a type under 1 % of all throws is not suggested
@@ -159,8 +152,9 @@ function cleanChance(s, n, type, skill) {
 }
 
 // Let the fall spread from the pins in `queue`: each fallen pin tips toward the
-// throw and may knock the standing pins near it (the spread model).
-function spreadFall(s, fallen, queue, model, rng) {
+// throw and may knock the standing pins near it (the spread model). `src[j]`
+// records which pin knocked j over (for where j lands).
+function spreadFall(s, fallen, queue, model, rng, src) {
   const down = new Set(fallen)
   const { xs, ys } = s
   while (queue.length) {
@@ -177,6 +171,7 @@ function spreadFall(s, fallen, queue, model, rng) {
         down.add(j)
         fallen.push(j)
         queue.push(j)
+        if (src) src[j] = i
       }
     }
   }
@@ -184,7 +179,7 @@ function spreadFall(s, fallen, queue, model, rng) {
 
 // a 1本狙い that ended in "other": did n fall, and which pins around it fell
 // first-hand? Something other than n alone fell, so at least one pin near it did.
-function otherSingle(s, n, type, skill, ch, rng) {
+function otherSingle(s, n, type, skill, ch, rng, src) {
   const L = skill.learned
   const pinModel = L?.failPin(type)
   const { ctx } = ch
@@ -209,18 +204,21 @@ function otherSingle(s, n, type, skill, ch, rng) {
     hit = [best.n]
   }
   const fallen = targetFell ? [n, ...hit] : [...hit]
-  spreadFall(s, fallen, [...hit], L?.spread(type), rng)
+  // the pins near n were knocked by n when it fell, otherwise by the stick
+  if (targetFell) for (const h of hit) src[h] = n
+  spreadFall(s, fallen, [...hit], L?.spread(type), rng, src)
   return fallen
 }
 
 // a k本狙い, by the physics: the stick meets the front pin and the fall spreads,
 // or it misses and may hit a pin near the front pin
-function groupFall(s, ch, type, skill, rng) {
+function groupFall(s, ch, type, skill, rng, src) {
   const L = skill.learned
   const front = ch.g.front
+  src.fill(0)
   if (rng() < ch.reach) {
     const fallen = [front]
-    spreadFall(s, fallen, [front], L?.spread(type), rng)
+    spreadFall(s, fallen, [front], L?.spread(type), rng, src)
     return fallen
   }
   const ctx = contextOf(s, front)
@@ -230,22 +228,82 @@ function groupFall(s, ch, type, skill, rng) {
     if (rng() < predict(pinModel, failPinStart(item, ctx, false), failPinInputs(item.rel, false))) hit.push(item.n)
   }
   const fallen = [...hit]
-  spreadFall(s, fallen, [...hit], L?.spread(type), rng)
+  spreadFall(s, fallen, [...hit], L?.spread(type), rng, src)
   return fallen
 }
 
 // a k本狙い with its outcome drawn: draw the physics until it matches
-function multiFall(s, ch, cls, type, skill, rng) {
+function multiFall(s, ch, cls, type, skill, rng, src) {
   const k = ch.g.k
   for (let tries = 0; tries < REDRAWS; tries++) {
-    const f = groupFall(s, ch, type, skill, rng)
+    const f = groupFall(s, ch, type, skill, rng, src)
     if (cls === 'success' ? f.length === k : f.length > 0 && f.length !== k) return f
   }
+  src.fill(0)
   return cls === 'success' ? [...ch.g.pins] : [ch.g.front]
 }
 
+// Where the fallen pins land: each moves in the direction it was pushed — the
+// throw for a pin the stick hit; for a pin knocked by another, between that
+// pin's direction and the line from it — by a move drawn from the records of
+// this throw type (lib/flight.js), or from the stand-in when there are few.
+// A pin is stood up where it lands, but never on top of another one.
+const CHAIN_DIR = 0.4 // share of the line from the knocking pin in a knocked pin's direction
+const CHAIN_MOVE = 0.7 // stand-in: a knocked pin travels less than one the stick hit
+function placeFallen(s, fallen, src, ux, uy, type, skill, rng) {
+  const { xs, ys } = s
+  const ox = xs.slice()
+  const oy = ys.slice()
+  const dx = new Float64Array(13)
+  const dy = new Float64Array(13)
+  const mv = skill.move(type)
+  for (const j of fallen) {
+    const i = src[j]
+    let vx = ux
+    let vy = uy
+    if (i) {
+      const lx = ox[j] - ox[i]
+      const ly = oy[j] - oy[i]
+      const l = Math.hypot(lx, ly) || 1
+      vx = (1 - CHAIN_DIR) * dx[i] + (CHAIN_DIR * lx) / l
+      vy = (1 - CHAIN_DIR) * dy[i] + (CHAIN_DIR * ly) / l
+      const v = Math.hypot(vx, vy) || 1
+      vx /= v
+      vy /= v
+    }
+    dx[j] = vx
+    dy[j] = vy
+    const drawn = skill.flights?.sample(type, i ? 'chain' : 'hit', rng)
+    let along
+    let lat
+    if (drawn) [along, lat] = drawn
+    else {
+      along = Math.max(0.03, mv.along + gauss(rng) * mv.alongSd) * (i ? CHAIN_MOVE : 1)
+      lat = gauss(rng) * mv.lateralSd
+    }
+    const p = clampToCourt({ x: ox[j] + along * vx + lat * vy, y: oy[j] + along * vy - lat * vx })
+    xs[j] = p.x
+    ys[j] = p.y
+  }
+  // stood up where it landed, but not on another pin: slide it out to one pin's width
+  for (let pass = 0; pass < 2; pass++) {
+    for (const j of fallen) {
+      for (let k = 1; k <= 12; k++) {
+        if (k === j) continue
+        const ex = xs[j] - xs[k]
+        const ey = ys[j] - ys[k]
+        const d = Math.hypot(ex, ey)
+        if (d >= PIN_SPACING) continue
+        const [px, py] = d > 1e-6 ? [ex / d, ey / d] : [dx[j] || 0, dy[j] || 1]
+        xs[j] = xs[k] + px * PIN_SPACING
+        ys[j] = ys[k] + py * PIN_SPACING
+      }
+    }
+  }
+}
+
 // ----- simulation state -----
-function makeState(game, field) {
+export function makeState(game, field) {
   const xs = new Float64Array(13)
   const ys = new Float64Array(13)
   for (const p of field) {
@@ -261,7 +319,7 @@ function makeState(game, field) {
   }
 }
 
-function cloneState(s) {
+export function cloneState(s) {
   return {
     xs: s.xs.slice(),
     ys: s.ys.slice(),
@@ -272,11 +330,11 @@ function cloneState(s) {
   }
 }
 
-function activeCount(s) {
+export function activeCount(s) {
   return s.out.reduce((n, o) => n + (o ? 0 : 1), 0)
 }
 
-function nextTeam(s, t) {
+export function nextTeam(s, t) {
   const n = s.out.length
   for (let i = 1; i <= n; i++) {
     const c = (t + i) % n
@@ -292,30 +350,26 @@ function nextTeam(s, t) {
 export function throwOnce(s, t, action, skill, rng) {
   const { xs, ys } = s
   const fallen = []
+  const src = new Int8Array(13) // which pin knocked each fallen pin (0 = the stick)
   let n = action.pins[0]
   const mch = action.kind === 'multi' ? multiChances(s, action.pins, action.type, skill) : null
   if (mch) {
     n = mch.g.front
     const u = rng()
-    if (u < mch.clean) fallen.push(...multiFall(s, mch, 'success', action.type, skill, rng))
-    else if (u >= mch.clean + mch.zero) fallen.push(...multiFall(s, mch, 'other', action.type, skill, rng))
+    if (u < mch.clean) fallen.push(...multiFall(s, mch, 'success', action.type, skill, rng, src))
+    else if (u >= mch.clean + mch.zero) fallen.push(...multiFall(s, mch, 'other', action.type, skill, rng, src))
   } else {
     const ch = singleChances(s, n, action.type, skill)
     const u = rng()
     if (u < ch.clean) fallen.push(n) // success: only the aimed pin
-    else if (u >= ch.clean + ch.zero) fallen.push(...otherSingle(s, n, action.type, skill, ch, rng))
+    else if (u >= ch.clean + ch.zero) fallen.push(...otherSingle(s, n, action.type, skill, ch, rng, src))
   }
   const [ux, uy] = direction(xs[n], ys[n])
 
-  // fallen pins travel along the throw and are stood up where they land
-  if (fallen.length) s.cache = null
-  const mv = skill.move(action.type)
-  for (const n of fallen) {
-    const along = Math.max(0.03, mv.along + gauss(rng) * mv.alongSd)
-    const lat = gauss(rng) * mv.lateralSd
-    const p = clampToCourt({ x: xs[n] + along * ux + lat * uy, y: ys[n] + along * uy - lat * ux })
-    xs[n] = p.x
-    ys[n] = p.y
+  // the fallen pins fly and are stood up where they land
+  if (fallen.length) {
+    s.cache = null
+    placeFallen(s, fallen, src, ux, uy, action.type, skill, rng)
   }
 
   const gain = fallen.length === 1 ? fallen[0] : fallen.length
@@ -339,29 +393,34 @@ export function throwOnce(s, t, action, skill, rng) {
 // The type a simulated thrower uses. A low 飛ばし needs a clear lane, which is
 // too costly to check on every simulated throw, so its fans fall back to their
 // next most used type.
-function greedyType(skill) {
+export function greedyType(skill) {
   if (skill.preferredType !== LOW_FLY) return skill.preferredType
   return (skill.usedTypes ?? []).find((t) => t !== LOW_FLY && t !== GASHA) ?? '横投げ'
 }
 
-/** The simple rule every simulated thrower follows after the candidate throw. */
-export function greedyAction(s, t, skill) {
+// the simple rule's value of aiming at pin n (how likely it is reached — the
+// throw itself then uses the full models)
+function greedyValue(s, t, n, type, skill) {
   const need = TARGET - s.scores[t]
+  const p = reachStart(s, n, type, skill)
+  let v
+  if (n === need) v = 60 * p
+  else if (n > need) v = -4 * p
+  else {
+    v = p * n
+    if (need - n <= 12) v += 2.5 * p
+  }
+  if (s.misses[t] >= 2) v -= (1 - p) * 20
+  return v
+}
+
+/** The simple rule: the pin with the best value. */
+export function greedyAction(s, t, skill) {
   const type = greedyType(skill)
-  const danger = s.misses[t] >= 2
   let best = 1
   let bestV = -Infinity
   for (let n = 1; n <= 12; n++) {
-    // a simple rule: how likely the pin is reached (the throw itself then uses the full models)
-    const p = reachStart(s, n, type, skill)
-    let v
-    if (n === need) v = 60 * p
-    else if (n > need) v = -4 * p
-    else {
-      v = p * n
-      if (need - n <= 12) v += 2.5 * p
-    }
-    if (danger) v -= (1 - p) * 20
+    const v = greedyValue(s, t, n, type, skill)
     if (v > bestV) {
       bestV = v
       best = n
@@ -370,28 +429,60 @@ export function greedyAction(s, t, skill) {
   return { kind: 'single', pins: [best], type }
 }
 
-function finishChance(s, t, skill) {
+/**
+ * How the throwers play in a play-out: the simple rule, but people do not
+ * always pick the best pin — the best one 80 % of the time, otherwise the
+ * second or third best.
+ */
+export function rolloutAction(s, t, skill, rng) {
+  const type = greedyType(skill)
+  let b0 = 1
+  let b1 = 1
+  let b2 = 1
+  let v0 = -Infinity
+  let v1 = -Infinity
+  let v2 = -Infinity
+  for (let n = 1; n <= 12; n++) {
+    const v = greedyValue(s, t, n, type, skill)
+    if (v > v0) {
+      ;[b2, v2, b1, v1, b0, v0] = [b1, v1, b0, v0, n, v]
+    } else if (v > v1) {
+      ;[b2, v2, b1, v1] = [b1, v1, n, v]
+    } else if (v > v2) {
+      b2 = n
+      v2 = v
+    }
+  }
+  const u = rng()
+  const pin = u < 0.8 || v1 < 0 ? b0 : u < 0.93 || v2 < 0 ? b1 : b2
+  return { kind: 'single', pins: [pin], type }
+}
+
+export function finishChance(s, t, skill) {
   const need = TARGET - s.scores[t]
   if (need < 1 || need > 12) return 0
   return cleanChance(s, need, greedyType(skill), skill)
 }
 
-// Unfinished at the horizon: share out the win by score, a ready finish and misses.
-function heuristic(s, me, next, skillOf) {
+/**
+ * A game that is not over yet, shared out: each team's chance from its score,
+ * a ready finish and its misses. [share per team], summing to 1.
+ */
+export function shares(s, next, skillOf) {
+  const out = new Float64Array(s.out.length)
   let total = 0
-  let mine = 0
   for (let i = 0; i < s.out.length; i++) {
     if (s.out[i]) continue
     const pf = finishChance(s, i, skillOf(i))
-    let v = 0.08 + 0.5 * (s.scores[i] / TARGET) ** 2 + 0.9 * pf * (i === next ? 1 : 0.8) - 0.12 * s.misses[i]
-    v = Math.max(0.02, v)
+    const v = Math.max(0.02, 0.08 + 0.5 * (s.scores[i] / TARGET) ** 2 + 0.9 * pf * (i === next ? 1 : 0.8) - 0.12 * s.misses[i])
+    out[i] = v
     total += v
-    if (i === me) mine = v
   }
-  return total ? mine / total : 0
+  if (total) for (let i = 0; i < out.length; i++) out[i] /= total
+  return out
 }
 
-function seedOf(game, field) {
+export function seedOf(game, field) {
   let h = 2166136261
   const add = (v) => {
     h ^= Math.round(v * 100) & 0xffff
@@ -475,7 +566,7 @@ export function candidateActions(field, skill, usage = null, need = TARGET) {
 
 // keep the likeliest groups for each k and type (by P(exactly k)), so the
 // look-ahead is spent on the groups that have a chance
-function pruneGroups(actions, base, skill) {
+export function pruneGroups(actions, base, skill) {
   const best = new Map()
   const out = []
   for (const a of actions) {
@@ -494,124 +585,6 @@ function pruneGroups(actions, base, skill) {
     for (const { a } of list.slice(0, GROUPS_PER_K)) out.push(a)
   }
   return out
-}
-
-/**
- * Rank candidate throws by win probability.
- * `skillOf(teamIndex, k)` → skill model of the k-th upcoming thrower of that team
- * (k = 0 is whoever throws next for the team).
- * Returns [{ action, winProb, pHit, expCount, finishNow, oppBefore, oppAfter, reason }] best first.
- */
-export function recommend({ game, field, skillOf, trials = 200, seed, usage = null }) {
-  if (!game || game.isFinished || !field?.length) return []
-  const cur = game.currentTeamIndex
-  const base = makeState(game, field)
-  if (base.out[cur]) return []
-  const seed0 = seed ?? seedOf(game, field)
-  const mySkill = skillOf(cur, 0)
-  const opp = nextTeam(base, cur)
-  const hasOpp = opp !== cur
-  const oppBefore = hasOpp ? finishChance(base, opp, skillOf(opp, 0)) : 0
-
-  const results = []
-  const typeOrder = candidateTypes(mySkill, usage)
-  const actions = pruneGroups(candidateActions(field, mySkill, usage, TARGET - base.scores[cur]), base, mySkill)
-  for (const action of actions) {
-    let wins = 0
-    let finishNow = 0
-    let oppFinish = 0
-    let gainSum = 0
-    let countSum = 0
-    // what the candidate throw itself does: success / anything else / nothing
-    const tally = { success: 0, other: 0, zero: 0, otherPins: 0 }
-    const k = action.pins.length
-    for (let i = 0; i < trials; i++) {
-      // run i gets the same random numbers for every candidate
-      const rng = mulberry32((seed0 + Math.imul(i + 1, 0x9e3779b1)) >>> 0)
-      const s = cloneState(base)
-      const thrown = new Array(s.out.length).fill(0)
-      const skillFor = (team) => skillOf(team, thrown[team])
-      const first = throwOnce(s, cur, action, mySkill, rng)
-      thrown[cur] = 1
-      gainSum += first.gain
-      countSum += first.fallen.length
-      const f = first.fallen
-      if (!f.length) tally.zero += 1
-      else if (action.kind === 'multi' ? f.length === k : f.length === 1 && f[0] === action.pins[0]) tally.success += 1
-      else {
-        tally.other += 1
-        tally.otherPins += f.length
-      }
-      if (first.won) {
-        wins += 1
-        finishNow += 1
-        continue
-      }
-      let own = 1
-      let firstOpp = true
-      let t = nextTeam(s, cur)
-      let result = null
-      for (let k = 0; k < MAX_THROWS; k++) {
-        if (activeCount(s) <= 1) {
-          result = s.out[cur] ? 0 : 1
-          break
-        }
-        if (own >= OWN_THROWS && t === cur) break
-        const sk = skillFor(t)
-        const res = throwOnce(s, t, greedyAction(s, t, sk), sk, rng)
-        thrown[t] += 1
-        if (t !== cur && firstOpp) {
-          if (res.won) oppFinish += 1
-          firstOpp = false
-        }
-        if (res.won) {
-          result = t === cur ? 1 : 0
-          break
-        }
-        if (t === cur) own += 1
-        t = nextTeam(s, t)
-      }
-      if (result === null) {
-        if (activeCount(s) <= 1) result = s.out[cur] ? 0 : 1
-        else result = heuristic(s, cur, t, skillFor)
-      }
-      wins += result
-    }
-
-    const multi = action.kind === 'multi'
-    const ch = multi ? multiChances(base, action.pins, action.type, mySkill) : singleChances(base, action.pins[0], action.type, mySkill)
-    const dist = multi ? ch.g.d : Math.hypot(base.xs[action.pins[0]], base.ys[action.pins[0]])
-    results.push({
-      action,
-      distance: Math.round(dist * 10) / 10,
-      winProb: wins / trials,
-      pHit: ch.clean, // P(success): only the aimed pin / exactly k pins
-      collateral: multi ? null : ch.collateral,
-      outcome: {
-        success: tally.success / trials,
-        other: tally.other / trials,
-        zero: tally.zero / trials,
-        otherPins: tally.other ? tally.otherPins / tally.other : 0,
-      },
-      expCount: countSum / trials,
-      avgGain: gainSum / trials,
-      crowded: !multi && tally.other / trials >= 0.3,
-      finishNow: finishNow / trials,
-      oppBefore,
-      oppAfter: hasOpp ? oppFinish / trials : 0,
-      hasOpp,
-      // 0 = the player's most used type; the 飛ばし come after their usual throws
-      typeRank: typeOrder.indexOf(action.type),
-    })
-  }
-
-  results.sort((a, b) => b.winProb - a.winProb)
-  const myScore = base.scores[cur]
-  const danger = base.misses[cur] >= 2
-  for (const r of results) r.reason = reasonFor(r, myScore, danger)
-  const top = results[0]?.winProb ?? 0
-  for (const r of results) r.close = top - r.winProb <= 0.02
-  return results
 }
 
 /**
@@ -634,7 +607,8 @@ export function distinctTargets(results, k = 3, tol = 0.03) {
     near.sort((a, b) => a.typeRank - b.typeRank || b.winProb - a.winProb)
     picks.push(near[0])
   }
-  return picks.sort((a, b) => b.winProb - a.winProb).slice(0, k)
+  // throws the search tried enough first (a rough value is not comparable)
+  return picks.sort((a, b) => (b.searched ?? true) - (a.searched ?? true) || b.winProb - a.winProb).slice(0, k)
 }
 
 /**

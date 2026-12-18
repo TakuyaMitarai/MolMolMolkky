@@ -23,8 +23,9 @@ import DemoFieldPanel from '../components/DemoFieldPanel.vue'
 import DemoMappingSheet from '../components/DemoMappingSheet.vue'
 import FieldMap from '../components/FieldMap.vue'
 import { initialField, cloneField, coordRecordFields, isOpeningThrow, pickView as fieldPickView } from '../lib/field.js'
-import { recommend } from '../lib/strategy.js'
 import { skillsForGame } from '../lib/skill.js'
+import { modelsToCsv } from '../lib/learning.js'
+import { useStrategySearch } from '../composables/useStrategySearch.js'
 import { defaultTypeName } from '../lib/throwTypes.js'
 
 const router = useRouter()
@@ -120,24 +121,53 @@ watch(
   },
   { immediate: true }
 )
-const skills = computed(() => {
-  store.learnedVersion // a new throw taught the models
-  return demoOn.value && game.value ? skillsForGame(game.value, store.users, store.learned) : null
-})
-// Candidate throws ranked by win probability (simplified L3 Monte Carlo).
-// the first throw of a game is always a break (ガシャ): no prediction for it
+// Candidate throws ranked by win probability: Monte Carlo tree search played
+// out to an exact 50 (lib/mcts.js), in a Web Worker; results come in as it runs.
+// The first throw of a game is always a break (ガシャ): no prediction for it.
 const opening = computed(() => isOpeningThrow(game.value))
-const demoCandidates = computed(() => {
+const strategy = useStrategySearch()
+const demoCandidates = strategy.results
+const searchProgress = strategy.progress
+const recordCount = computed(() => store.users.reduce((n, u) => n + u.throwRecords.length, 0))
+// everything the search depends on: the state of the game and the data behind the models
+const searchKey = computed(() => {
   const g = game.value
-  if (!demoOn.value || !g || g.isFinished || !g.field || !skills.value || opening.value) return []
-  const sk = skills.value
-  const skillOf = (teamIndex, k) => {
-    const team = g.teams[teamIndex]
-    const player = team.players[(team.currentPlayerIndex + k) % team.players.length]
-    return sk.byPlayer.get(player?.id) ?? sk.average
-  }
-  return recommend({ game: g, field: g.field, skillOf, usage: sk.average.usage })
+  if (!demoOn.value || !g || g.isFinished || !g.field || opening.value) return ''
+  return JSON.stringify([
+    g.id,
+    g.gameNumber,
+    g.currentTeamIndex,
+    g.teams.map((t) => [t.currentGameScore, t.missCount, t.isEliminated, t.currentPlayerIndex]),
+    g.field,
+    store.learnedVersion,
+    recordCount.value,
+  ])
 })
+watch(
+  searchKey,
+  (key) => {
+    if (!key) return strategy.run(null)
+    strategy.run(
+      game.value,
+      () => ({
+        key: `${store.learnedVersion}:${recordCount.value}`,
+        users: store.users,
+        modelsCsv: store.learned ? modelsToCsv(store.learned) : null,
+      }),
+      () => {
+        const g = game.value
+        const sk = skillsForGame(g, store.users, store.learned)
+        const skillOf = (teamIndex, k) => {
+          const team = g.teams[teamIndex]
+          const player = team.players[(team.currentPlayerIndex + k) % team.players.length]
+          return sk.byPlayer.get(player?.id) ?? sk.average
+        }
+        return { skillOf, usage: sk.average.usage }
+      }
+    )
+  },
+  { immediate: true }
+)
 // whose throw it is: the aim goes back to the best candidate when this changes
 const turnKey = computed(() => {
   const g = game.value
@@ -671,6 +701,7 @@ function openStats() {
         v-if="showField && game.field"
         :field="game.field"
         :candidates="demoCandidates"
+        :progress="searchProgress"
         :opening="opening"
         @adjust="openAdjust"
         @target="(pins) => (demoTarget = pins)"
