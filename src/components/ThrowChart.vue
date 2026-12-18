@@ -49,8 +49,9 @@ const distanceData = computed(() => {
 })
 
 const distanceSummary = computed(() => {
-  const total = props.records.length
-  const success = props.records.filter((r) => r.isSuccessful).length
+  const rated = props.records.filter(isRated) // 複数ピン throws have no success
+  const total = rated.length
+  const success = rated.filter((r) => r.isSuccessful).length
   return { total, success, rate: total ? Math.round((success / total) * 100) : 0 }
 })
 
