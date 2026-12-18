@@ -6,7 +6,7 @@
 
 export const ORIGIN = Object.freeze({ x: 0, y: 0 })
 export const PIN_SPACING = 0.06 // skittles touch in the starting rack (≈5.9 cm wide)
-export const RACK_DISTANCE = 3.5 // front row of the rack, metres from the mölkkaari
+export const RACK_DISTANCE = 4 // front row of the starting rack, metres from the mölkkaari (our house rule)
 const ROW_STEP = PIN_SPACING * Math.sin(Math.PI / 3) // rows nest like circles
 
 // Rows of the starting rack, back row first (same as the score keys).
@@ -179,6 +179,11 @@ export function clampToCourt(p) {
     x: Math.min(COURT.maxX, Math.max(COURT.minX, p.x)),
     y: Math.min(COURT.maxY, Math.max(COURT.minY, p.y)),
   }
+}
+
+/** The first throw of a game: nobody has thrown yet, the pins still stand in the rack. */
+export function isOpeningThrow(game) {
+  return !!game && game.teams.every((t) => t.turnHistory.length === 0)
 }
 
 /** A viewport (metres) around the pins, with margins and a fixed aspect ratio. */

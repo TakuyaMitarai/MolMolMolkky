@@ -21,7 +21,7 @@ import TeamOrderModal from '../components/TeamOrderModal.vue'
 import EditTurnModal from '../components/EditTurnModal.vue'
 import DemoFieldPanel from '../components/DemoFieldPanel.vue'
 import DemoMappingSheet from '../components/DemoMappingSheet.vue'
-import { initialField, cloneField, coordRecordFields } from '../lib/field.js'
+import { initialField, cloneField, coordRecordFields, isOpeningThrow } from '../lib/field.js'
 import { recommend } from '../lib/strategy.js'
 import { skillsForGame } from '../lib/skill.js'
 
@@ -55,10 +55,10 @@ const boardMid = ref(null)
 // ----- demo (manual mapping + recommendations), switched on from home -----
 const demoOn = computed(() => store.demoMode)
 const boardTab = ref('field') // 'field' | 'board'
-const demoAim = ref([])
-const demoType = ref('横投げ')
+const demoSelected = ref([]) // pins picked on the rack before 決定
 const showMapping = ref(false)
-const mappingAdjust = ref(false)
+const mappingMode = ref('throw') // 'throw' | 'miss' | 'adjust'
+const ALL_PINS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
 // Score keys laid out like the skittles' starting formation (throwing line at
 // the bottom), the same arrangement as the home-screen emblem. Columns are half
@@ -84,7 +84,6 @@ onMounted(() => {
   game.value = deepClone(store.currentGame)
   if (game.value.isFinished) showEnd.value = true
   ensureField()
-  resetDemoAim()
   updateSwitchState()
   nextTick(() => {
     scrollBoardToCurrent(false)
@@ -107,9 +106,11 @@ const currentPlayer = computed(() => {
 const showField = computed(() => demoOn.value && boardTab.value === 'field' && !game.value?.isFinished)
 const skills = computed(() => (demoOn.value && game.value ? skillsForGame(game.value, store.users) : null))
 // Candidate throws ranked by win probability (simplified L3 Monte Carlo).
+// the first throw of a game is always a break (ガシャ): no prediction for it
+const opening = computed(() => isOpeningThrow(game.value))
 const demoCandidates = computed(() => {
   const g = game.value
-  if (!demoOn.value || !g || g.isFinished || !g.field || !skills.value) return []
+  if (!demoOn.value || !g || g.isFinished || !g.field || !skills.value || opening.value) return []
   const sk = skills.value
   const skillOf = (teamIndex, k) => {
     const team = g.teams[teamIndex]
@@ -261,44 +262,67 @@ function ensureField() {
   game.value.field = initialField()
   store.updateCurrentGame(game.value)
 }
-function resetDemoAim() {
-  const top = demoCandidates.value[0]
-  if (top) {
-    demoAim.value = [...top.action.pins]
-    demoType.value = top.action.type
-  } else {
-    demoAim.value = []
-  }
-}
-watch(turnKey, () => resetDemoAim())
+watch(turnKey, () => (demoSelected.value = []))
 watch(demoOn, (on) => {
-  if (on) {
-    ensureField()
-    resetDemoAim()
-  }
+  if (on) ensureField()
+  demoSelected.value = []
 })
-function chooseCandidate(c) {
-  demoAim.value = [...c.action.pins]
-  demoType.value = c.action.type
+
+// rack in the demo: pick the pins that fell (one or several), then 決定
+const demoScore = computed(() => {
+  const n = demoSelected.value.length
+  return n === 1 ? demoSelected.value[0] : n
+})
+function toggleDemoPin(n) {
+  const set = new Set(demoSelected.value)
+  if (set.has(n)) set.delete(n)
+  else set.add(n)
+  demoSelected.value = [...set].sort((a, b) => a - b)
 }
-function openAdjust() {
-  mappingAdjust.value = true
+function toggleAllPins() {
+  demoSelected.value = demoSelected.value.length === 12 ? [] : [...ALL_PINS]
+}
+const demoRecording = computed(() => !!(showDetails.value && currentPlayer.value?.user))
+// the throw type a player last recorded (the first choice in the sheet)
+const demoDefaultType = computed(() => {
+  const user = currentPlayer.value?.user
+  const u = user ? store.users.find((x) => x.id === user.id) : null
+  const last = u?.throwRecords.filter((r) => r.throwTypeName !== 'ガシャ').at(-1)
+  return last?.throwTypeName ?? store.throwTypes.find((t) => t.name !== 'ガシャ')?.name ?? '横投げ'
+})
+function decideDemo() {
+  if (!demoSelected.value.length) return
+  mappingMode.value = 'throw'
   showMapping.value = true
 }
-const mappingRecording = computed(() => !mappingAdjust.value && !!(showDetails.value && currentPlayer.value?.user))
+function demoMiss() {
+  const field = cloneField(game.value.field)
+  if (!demoRecording.value) {
+    applyDemoThrow(0, { field, fallen: [], aimPins: [], type: '', record: false })
+  } else if (opening.value) {
+    // a missed break: recorded as ガシャ at the rack, nothing to ask
+    applyDemoThrow(0, { field, fallen: [], aimPins: [...ALL_PINS], type: 'ガシャ', record: true })
+  } else {
+    mappingMode.value = 'miss'
+    showMapping.value = true
+  }
+}
+function openAdjust() {
+  mappingMode.value = 'adjust'
+  showMapping.value = true
+}
 function onMappingConfirm(result) {
   showMapping.value = false
-  if (mappingAdjust.value) {
-    mappingAdjust.value = false
+  if (mappingMode.value === 'adjust') {
     game.value.field = cloneField(result.field)
     store.updateCurrentGame(game.value)
     return
   }
-  applyDemoThrow(pendingScore.value, result)
+  const score = mappingMode.value === 'miss' ? 0 : demoScore.value
+  applyDemoThrow(score, result)
 }
 function onMappingClose() {
   showMapping.value = false
-  mappingAdjust.value = false
 }
 
 // A throw in the demo: the score goes through the normal engine; the map
@@ -316,18 +340,19 @@ function applyDemoThrow(score, result) {
   next.field = cloneField(result.field)
   game.value = next
 
+  demoSelected.value = []
   if (result.record && user && lastTurn) {
-    const aimPins = result.aimPins.length ? result.aimPins : score > 0 ? [score] : []
+    const aimPins = result.aimPins.length ? result.aimPins : result.fallen
     const coords = coordRecordFields({
       before,
       after: result.field,
       aimPins,
       fallen: result.fallen,
       score,
-      throwTypeName: demoType.value,
+      throwTypeName: result.type,
     })
     const record = createThrowRecord({
-      throwTypeName: demoType.value,
+      throwTypeName: result.type,
       score,
       notes: null,
       ...coords,
@@ -335,7 +360,7 @@ function applyDemoThrow(score, result) {
     })
     lastTurn.throwRecordId = record.id
     lastTurn.details = {
-      throwTypeName: demoType.value,
+      throwTypeName: result.type,
       distance: coords.distance,
       isSuccessful: coords.isSuccessful,
       notes: null,
@@ -357,8 +382,8 @@ function applyDemoThrow(score, result) {
 function pressScore(score) {
   pendingScore.value = score
   if (demoOn.value && game.value.field) {
-    mappingAdjust.value = false
-    showMapping.value = true
+    if (score === 0) demoMiss()
+    else toggleDemoPin(score)
     return
   }
   if (showDetails.value && currentPlayer.value?.user) {
@@ -524,7 +549,6 @@ function confirmOrder(ordered) {
   }
   showOrder.value = false
   ensureField()
-  resetDemoAim()
   updateSwitchState()
 }
 function goHomeFromEnd() {
@@ -623,12 +647,7 @@ function openStats() {
         v-if="showField && game.field"
         :field="game.field"
         :candidates="demoCandidates"
-        :aim-pins="demoAim"
-        :throw-type="demoType"
-        :throw-types="store.throwTypes"
-        @choose="chooseCandidate"
-        @aim="(p) => (demoAim = p)"
-        @type="(t) => (demoType = t)"
+        :opening="opening"
         @adjust="openAdjust"
       />
 
@@ -695,13 +714,26 @@ function openStats() {
     <div class="dock">
       <!-- score input -->
       <section v-if="!game.isFinished" class="pad" aria-label="得点入力">
+        <!-- demo: pick the pins that fell (one or several), then 決定 -->
+        <div v-if="demoOn && game.field" class="pick-bar">
+          <button class="pick-all" :aria-pressed="demoSelected.length === 12" @click="toggleAllPins">
+            {{ demoSelected.length === 12 ? '全解除' : '全選択' }}
+          </button>
+          <p class="pick-sum" aria-live="polite">
+            <template v-if="!demoSelected.length">倒れたピンを選ぶ</template>
+            <template v-else-if="demoSelected.length === 1"><b class="num">{{ demoSelected[0] }}番</b>で{{ demoScore }}点</template>
+            <template v-else><b class="num">{{ demoSelected.length }}本</b>で{{ demoScore }}点</template>
+          </p>
+          <button class="btn btn-primary pick-ok" :disabled="!demoSelected.length" @click="decideDemo">決定</button>
+        </div>
         <div class="rack">
           <button
             v-for="k in rackKeys"
             :key="k.n"
-            class="pin-key"
+            :class="['pin-key', { chosen: demoOn && demoSelected.includes(k.n) }]"
             :style="{ gridRow: k.row, gridColumn: k.col }"
-            :aria-label="`${k.n}点`"
+            :aria-label="demoOn ? `${k.n}番` : `${k.n}点`"
+            :aria-pressed="demoOn ? demoSelected.includes(k.n) : undefined"
             @click="pressScore(k.n)"
           >
             {{ k.n }}
@@ -755,11 +787,13 @@ function openStats() {
     />
     <DemoMappingSheet
       v-if="showMapping && game.field"
-      :score="mappingAdjust ? null : pendingScore"
+      :mode="mappingMode"
+      :selected="mappingMode === 'throw' ? demoSelected : []"
       :field="game.field"
-      :aim-pins="demoAim"
-      :throw-type="demoType"
-      :recording="mappingRecording"
+      :recording="demoRecording"
+      :opening="opening"
+      :throw-types="store.throwTypes"
+      :default-type="demoDefaultType"
       :player-name="currentPlayer?.name ?? ''"
       @confirm="onMappingConfirm"
       @close="onMappingClose"
@@ -1281,6 +1315,48 @@ function openStats() {
   background: var(--white);
   border-radius: 22px 22px 0 0;
   box-shadow: 0 -1px 0 var(--line), 0 -8px 24px rgba(29, 53, 87, 0.07);
+}
+
+/* ----- demo: pick the fallen pins, then 決定 ----- */
+.pick-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.pick-all {
+  flex: none;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  background: var(--sky-50);
+  box-shadow: inset 0 0 0 1.5px var(--sky-200);
+}
+.pick-all:active {
+  background: var(--sky-100);
+}
+.pick-sum {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.875rem;
+  color: var(--ink-2);
+  text-align: center;
+}
+.pick-sum b {
+  font-size: 1.0625rem;
+  color: var(--navy);
+}
+.pick-ok {
+  flex: none;
+  width: auto;
+  min-height: 44px;
+  padding: 0 22px;
+}
+.rack .pin-key.chosen {
+  background: var(--navy);
+  color: var(--white);
 }
 
 /* ----- score pad ----- */

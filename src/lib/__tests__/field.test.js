@@ -16,11 +16,11 @@ import { createUser, createThrowRecord, createTeam, createPlayer, createGameReco
 import { recordScore, undoLastThrow, resetForNextGame } from '../gameEngine.js'
 
 describe('field geometry', () => {
-  it('lays out the 12 pins in the rack, front row 3.5 m from the thrower', () => {
+  it('lays out the 12 pins in the rack, front row 4 m from the thrower', () => {
     const f = initialField()
     expect(f.map((p) => p.n)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
-    expect(pinOf(f, 1).y).toBe(3.5)
-    expect(pinOf(f, 2).y).toBe(3.5)
+    expect(pinOf(f, 1).y).toBe(4)
+    expect(pinOf(f, 2).y).toBe(4)
     expect(pinOf(f, 1).x).toBeLessThan(0) // 1 is left of 2, as on the score keys
     expect(pinOf(f, 9).y).toBeGreaterThan(pinOf(f, 10).y)
     expect(pinOf(f, 10).x).toBe(0)
@@ -70,7 +70,7 @@ describe('field geometry', () => {
     const ok = coordRecordFields({ before, after, aimPins: [9], fallen: [9], score: 9, throwTypeName: '横投げ' })
     expect(ok.isSuccessful).toBe(true)
     expect(ok.distanceSource).toBe('coord')
-    expect(ok.distance).toBe(3.7)
+    expect(ok.distance).toBe(4.2)
     const miss = coordRecordFields({ before, after, aimPins: [9], fallen: [], score: 0, throwTypeName: '横投げ' })
     expect(miss.isSuccessful).toBe(false)
     const other = coordRecordFields({ before, after, aimPins: [12], fallen: [9], score: 9, throwTypeName: '横投げ' })
