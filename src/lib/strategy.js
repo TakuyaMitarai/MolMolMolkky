@@ -11,7 +11,7 @@
 //   - every candidate is played with the same random numbers (from a fixed
 //     seed per game state), so differences between candidates are not noise
 //
-// One throw (methodology §16 of the requirements; stand-in values until the
+// One throw (methodology: §8 of the requirements; stand-in values until the
 // learned models exist):
 //   一品狙い at pin n   1 = P(only n falls) + P(the failures)
 //     P(only n falls)  the player's success rate at that distance, moved up for a

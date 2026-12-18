@@ -8,7 +8,7 @@
 //                     direction) is easy to hit, one beside it less so, one
 //                     behind it not at all
 //
-// The learned models (methodology §16 in the requirements) start from these
+// The learned models (the method in §8 of the requirements) start from these
 // values and move toward what the records show.
 
 import { PIN_SPACING } from './field.js'
