@@ -1,11 +1,16 @@
 // Single-CSV serialization for users + their throw records (RFC4180-ish).
 // Columns: name,registrationDate,recordDate,throwTypeName,distance,score,isSuccessful,notes,
-//          matchId,matchDate,gameNumber (the last three are empty for practice records
-//          and absent in files written before they existed)
+//          matchId,matchDate,gameNumber (empty for practice records),
+//          distanceSource,aimPins,aimX,aimY,fallen,moves (coordinates; empty for the
+//          older manual records). Files written before a column existed still load.
+// Coordinates are ground metres with the throwing position at (0, 0).
+//   aimPins / fallen: pin numbers separated by spaces ("3 4 10")
+//   moves: "n:kind:x0,y0>x1,y1" joined by ";" — kind f = fallen, p = pushed
 // A user with no throws is written as one row with empty recordDate onward,
 // so registered-but-unused players survive an export/import round-trip.
 
 import { uuid, deepClone } from './models.js'
+import { moveOf } from './field.js'
 
 const HEADER = [
   'name',
@@ -19,7 +24,42 @@ const HEADER = [
   'matchId',
   'matchDate',
   'gameNumber',
+  'distanceSource',
+  'aimPins',
+  'aimX',
+  'aimY',
+  'fallen',
+  'moves',
 ]
+const EMPTY_TAIL = HEADER.length - 2
+
+function encodeMoves(moves) {
+  if (!Array.isArray(moves) || !moves.length) return ''
+  return moves
+    .map((m) => `${m.n}:${m.kind === 'fallen' ? 'f' : 'p'}:${m.from.x},${m.from.y}>${m.to.x},${m.to.y}`)
+    .join(';')
+}
+
+function decodeMoves(text) {
+  if (!text) return null
+  const out = []
+  for (const part of text.split(';')) {
+    const m = part.trim().match(/^(\d+):([fp]):(-?[\d.]+),(-?[\d.]+)>(-?[\d.]+),(-?[\d.]+)$/)
+    if (!m) continue
+    const from = { x: Number(m[3]), y: Number(m[4]) }
+    const to = { x: Number(m[5]), y: Number(m[6]) }
+    out.push({ n: Number(m[1]), kind: m[2] === 'f' ? 'fallen' : 'pushed', from, to, ...moveOf(from, to) })
+  }
+  return out.length ? out : null
+}
+
+const pinList = (text) =>
+  text
+    ? text
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(Number)
+    : null
 
 function escapeField(value) {
   const s = value == null ? '' : String(value)
@@ -34,7 +74,7 @@ export function serializeCsv(users) {
   for (const user of users) {
     if (user.throwRecords.length === 0) {
       lines.push(
-        [escapeField(user.name), escapeField(user.registrationDate), '', '', '', '', '', '', '', '', ''].join(',')
+        [escapeField(user.name), escapeField(user.registrationDate), ...Array(EMPTY_TAIL).fill('')].join(',')
       )
       continue
     }
@@ -52,6 +92,12 @@ export function serializeCsv(users) {
           escapeField(r.matchId),
           escapeField(r.matchDate),
           escapeField(r.gameNumber),
+          escapeField(r.distanceSource),
+          escapeField(r.aim ? r.aim.pins.join(' ') : ''),
+          escapeField(r.aim ? r.aim.x : ''),
+          escapeField(r.aim ? r.aim.y : ''),
+          escapeField(Array.isArray(r.fallen) ? r.fallen.join(' ') : ''),
+          escapeField(encodeMoves(r.moves)),
         ].join(',')
       )
     }
@@ -143,6 +189,12 @@ export function parseCsv(text) {
       matchId,
       matchDate,
       gameNumber,
+      distanceSource,
+      aimPins,
+      aimX,
+      aimY,
+      fallen,
+      moves,
     ] = rows[r]
     const trimmedName = (name || '').trim()
     if (!trimmedName) continue
@@ -161,7 +213,7 @@ export function parseCsv(text) {
     // user-only row → no throw record
     if (!recordDate || recordDate.trim() === '') continue
 
-    user.throwRecords.push({
+    const record = {
       id: uuid(),
       date: recordDate,
       throwTypeName: throwTypeName || '',
@@ -172,7 +224,17 @@ export function parseCsv(text) {
       matchId: matchId ? matchId : null,
       matchDate: matchDate ? matchDate : null,
       gameNumber: gameNumber ? Number(gameNumber) : null,
-    })
+    }
+    if (distanceSource) record.distanceSource = distanceSource
+    const aimList = pinList(aimPins)
+    if (aimList && aimX !== '' && aimX != null) {
+      record.aim = { pins: aimList, x: Number(aimX), y: Number(aimY) }
+    }
+    const fallenList = pinList(fallen)
+    if (fallenList) record.fallen = fallenList
+    const moveList = decodeMoves(moves)
+    if (moveList) record.moves = moveList
+    user.throwRecords.push(record)
   }
 
   return order.map((nm) => byName.get(nm))

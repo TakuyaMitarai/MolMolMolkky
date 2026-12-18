@@ -11,6 +11,12 @@ const store = useDataStore()
 const fileInput = ref(null)
 const message = ref('')
 
+// Demo switch: maps and win-rate candidates in matches, pins placed by hand.
+const demo = computed({
+  get: () => store.demoMode,
+  set: (v) => store.setDemoMode(v),
+})
+
 const menu = [
   { title: '投擲記録', sub: '練習の1投を残す', icon: 'pencil', to: 'record' },
   { title: '統計', sub: '投げ方ごとの成績', icon: 'chart', to: 'stats' },
@@ -82,6 +88,15 @@ function onFile(e) {
         <button class="btn btn-primary start" @click="router.push({ name: 'setup' })">
           {{ resumable ? '新しい対戦をはじめる' : '対戦をはじめる' }}
         </button>
+
+        <label :class="['switch', 'demo', { on: demo }]">
+          <input v-model="demo" type="checkbox" role="switch" />
+          <span class="track" aria-hidden="true"><span class="thumb" /></span>
+          <span class="switch-text">
+            <strong>デモ版（手動マッピング）</strong>
+            <small>対戦でフィールドの地図と勝率の高い順の候補を出し、動いたピンは手で置きます。オフなら今までどおりです。</small>
+          </span>
+        </label>
 
         <div class="tiles">
           <button v-for="item in menu" :key="item.to" class="tile" @click="router.push({ name: item.to })">
@@ -203,6 +218,71 @@ function onFile(e) {
   min-height: 60px;
   font-size: 1.125rem;
   border-radius: 16px;
+}
+
+/* demo switch */
+.switch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--sky-50);
+  box-shadow: inset 0 0 0 1px var(--sky-200);
+  cursor: pointer;
+}
+.switch.on {
+  background: var(--sky-100);
+  box-shadow: inset 0 0 0 1.5px var(--navy);
+}
+.switch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.track {
+  flex: none;
+  width: 48px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  padding: 3px;
+  transition: background-color 0.15s ease;
+}
+.thumb {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--white);
+  box-shadow: 0 1px 3px rgba(29, 53, 87, 0.3);
+  transition: transform 0.18s var(--ease-out);
+}
+.switch input:checked + .track {
+  background: var(--navy);
+}
+.switch input:checked + .track .thumb {
+  transform: translateX(20px);
+}
+.switch input:focus-visible + .track {
+  outline: 3px solid var(--sky);
+  outline-offset: 2px;
+}
+.switch-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.4;
+}
+.switch-text strong {
+  font-size: 0.9375rem;
+}
+.switch-text small {
+  font-size: 0.75rem;
+  color: var(--ink-2);
 }
 
 .tiles {

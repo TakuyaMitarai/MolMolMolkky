@@ -24,6 +24,9 @@ export const useDataStore = defineStore('data', {
     // UI preference for the game screen's "投擲詳細" switch. Session-only:
     // deliberately not written to localStorage.
     recordDetails: true,
+    // Home-screen switch for the demo (manual mapping + recommendations).
+    // Off = the app behaves exactly as before. Saved with the rest of the state.
+    demoMode: false,
   }),
 
   actions: {
@@ -37,6 +40,7 @@ export const useDataStore = defineStore('data', {
         this.gameHistory = saved.gameHistory ?? []
         this.throwTypes =
           saved.throwTypes && saved.throwTypes.length ? saved.throwTypes : defaultThrowTypes()
+        this.demoMode = !!saved.demoMode
         this.ensureDefaults()
       }
       this.loaded = true
@@ -47,7 +51,12 @@ export const useDataStore = defineStore('data', {
         currentGame: this.currentGame,
         gameHistory: this.gameHistory,
         throwTypes: this.throwTypes,
+        demoMode: this.demoMode,
       })
+    },
+    setDemoMode(on) {
+      this.demoMode = !!on
+      this.persist()
     },
     clearAll() {
       this.users = []
@@ -102,7 +111,8 @@ export const useDataStore = defineStore('data', {
       rec.score = score
       if (details) {
         rec.throwTypeName = details.throwTypeName
-        rec.distance = details.distance
+        // a distance measured from coordinates stays as measured
+        if (rec.distanceSource !== 'coord') rec.distance = details.distance
         rec.isSuccessful = details.isSuccessful
         if (details.notes !== undefined) rec.notes = details.notes
       } else {

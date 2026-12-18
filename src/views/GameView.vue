@@ -19,6 +19,11 @@ import RecommendationsModal from '../components/RecommendationsModal.vue'
 import PlayerSelectionModal from '../components/PlayerSelectionModal.vue'
 import TeamOrderModal from '../components/TeamOrderModal.vue'
 import EditTurnModal from '../components/EditTurnModal.vue'
+import DemoFieldPanel from '../components/DemoFieldPanel.vue'
+import DemoMappingSheet from '../components/DemoMappingSheet.vue'
+import { initialField, cloneField, coordRecordFields } from '../lib/field.js'
+import { recommend } from '../lib/strategy.js'
+import { skillsForGame } from '../lib/skill.js'
 
 const router = useRouter()
 const store = useDataStore()
@@ -47,6 +52,14 @@ const editTarget = ref(null) // { teamIndex, turnIndex }
 
 const boardMid = ref(null)
 
+// ----- demo (manual mapping + recommendations), switched on from home -----
+const demoOn = computed(() => store.demoMode)
+const boardTab = ref('field') // 'field' | 'board'
+const demoAim = ref([])
+const demoType = ref('横投げ')
+const showMapping = ref(false)
+const mappingAdjust = ref(false)
+
 // Score keys laid out like the skittles' starting formation (throwing line at
 // the bottom), the same arrangement as the home-screen emblem. Columns are half
 // a key wide so each row sits offset from the next, as in the real rack.
@@ -70,6 +83,8 @@ onMounted(() => {
   }
   game.value = deepClone(store.currentGame)
   if (game.value.isFinished) showEnd.value = true
+  ensureField()
+  resetDemoAim()
   updateSwitchState()
   nextTick(() => {
     scrollBoardToCurrent(false)
@@ -88,6 +103,29 @@ const currentPlayer = computed(() => {
   if (!t) return null
   return t.players[t.currentPlayerIndex] ?? null
 })
+// ----- demo computeds -----
+const showField = computed(() => demoOn.value && boardTab.value === 'field' && !game.value?.isFinished)
+const skills = computed(() => (demoOn.value && game.value ? skillsForGame(game.value, store.users) : null))
+// Candidate throws ranked by win probability (simplified L3 Monte Carlo).
+const demoCandidates = computed(() => {
+  const g = game.value
+  if (!demoOn.value || !g || g.isFinished || !g.field || !skills.value) return []
+  const sk = skills.value
+  const skillOf = (teamIndex, k) => {
+    const team = g.teams[teamIndex]
+    const player = team.players[(team.currentPlayerIndex + k) % team.players.length]
+    return sk.byPlayer.get(player?.id) ?? sk.average
+  }
+  return recommend({ game: g, field: g.field, skillOf })
+})
+// whose throw it is: the aim goes back to the best candidate when this changes
+const turnKey = computed(() => {
+  const g = game.value
+  if (!g) return ''
+  const throws = g.teams.reduce((n, t) => n + t.turnHistory.length, 0)
+  return `${g.id}:${g.gameNumber}:${throws}:${g.currentTeamIndex}:${currentTeam.value?.currentPlayerIndex}`
+})
+
 // Undo is derived from game progress (turnHistory), not a UI stack — so it
 // survives navigating to stats and always steps back the latest throw.
 const canUndo = computed(() => !!game.value && game.value.teams.some((t) => t.turnHistory.length > 0))
@@ -217,9 +255,112 @@ watch(
     })
 )
 
+// ----- demo: map, aim and manual mapping -----
+function ensureField() {
+  if (!demoOn.value || !game.value || game.value.field) return
+  game.value.field = initialField()
+  store.updateCurrentGame(game.value)
+}
+function resetDemoAim() {
+  const top = demoCandidates.value[0]
+  if (top) {
+    demoAim.value = [...top.action.pins]
+    demoType.value = top.action.type
+  } else {
+    demoAim.value = []
+  }
+}
+watch(turnKey, () => resetDemoAim())
+watch(demoOn, (on) => {
+  if (on) {
+    ensureField()
+    resetDemoAim()
+  }
+})
+function chooseCandidate(c) {
+  demoAim.value = [...c.action.pins]
+  demoType.value = c.action.type
+}
+function openAdjust() {
+  mappingAdjust.value = true
+  showMapping.value = true
+}
+const mappingRecording = computed(() => !mappingAdjust.value && !!(showDetails.value && currentPlayer.value?.user))
+function onMappingConfirm(result) {
+  showMapping.value = false
+  if (mappingAdjust.value) {
+    mappingAdjust.value = false
+    game.value.field = cloneField(result.field)
+    store.updateCurrentGame(game.value)
+    return
+  }
+  applyDemoThrow(pendingScore.value, result)
+}
+function onMappingClose() {
+  showMapping.value = false
+  mappingAdjust.value = false
+}
+
+// A throw in the demo: the score goes through the normal engine; the map
+// moves to the new positions; with recording on (registered player) a throw
+// record with coordinates is saved — distance = from (0, 0) to the aim.
+function applyDemoThrow(score, result) {
+  const player = currentPlayer.value
+  const user = player?.user
+  const throwingTeamIndex = game.value.currentTeamIndex
+  const gameTag = { matchId: game.value.id, matchDate: game.value.date, gameNumber: game.value.gameNumber }
+  const before = cloneField(game.value.field ?? initialField())
+  const { game: next, ended, eliminatedName } = engineRecord(game.value, score)
+  const lastTurn = next.teams[throwingTeamIndex].turnHistory.at(-1)
+  if (lastTurn) lastTurn.fieldBefore = before
+  next.field = cloneField(result.field)
+  game.value = next
+
+  if (result.record && user && lastTurn) {
+    const aimPins = result.aimPins.length ? result.aimPins : score > 0 ? [score] : []
+    const coords = coordRecordFields({
+      before,
+      after: result.field,
+      aimPins,
+      fallen: result.fallen,
+      score,
+      throwTypeName: demoType.value,
+    })
+    const record = createThrowRecord({
+      throwTypeName: demoType.value,
+      score,
+      notes: null,
+      ...coords,
+      ...gameTag,
+    })
+    lastTurn.throwRecordId = record.id
+    lastTurn.details = {
+      throwTypeName: demoType.value,
+      distance: coords.distance,
+      isSuccessful: coords.isSuccessful,
+      notes: null,
+    }
+    store.addThrowRecord(user, record)
+  }
+
+  store.updateCurrentGame(game.value)
+  updateSwitchState()
+
+  if (ended) {
+    showEnd.value = true
+  } else if (eliminatedName) {
+    alertMsg.value = `${eliminatedName} が脱落しました`
+  }
+}
+
 // ----- score entry -----
 function pressScore(score) {
   pendingScore.value = score
+  if (demoOn.value && game.value.field) {
+    mappingAdjust.value = false
+    showMapping.value = true
+    return
+  }
   if (showDetails.value && currentPlayer.value?.user) {
     showDetailsModal.value = true
   } else {
@@ -288,6 +429,7 @@ function undo() {
   if (statRemoval) store.removeThrowRecordById(statRemoval.userId, statRemoval.recordId)
   showEnd.value = false // undoing typically resumes the game
   store.updateCurrentGame(game.value)
+  ensureField()
   updateSwitchState()
 }
 
@@ -381,6 +523,8 @@ function confirmOrder(ordered) {
     store.updateCurrentGame(game.value)
   }
   showOrder.value = false
+  ensureField()
+  resetDemoAim()
   updateSwitchState()
 }
 function goHomeFromEnd() {
@@ -454,8 +598,42 @@ function openStats() {
         </article>
       </section>
 
+      <!-- demo: field (candidates + map) or the scoreboard -->
+      <div v-if="demoOn && !game.isFinished" class="seg view-seg" role="radiogroup" aria-label="表示">
+        <button
+          type="button"
+          role="radio"
+          :aria-checked="boardTab === 'field'"
+          :class="['seg-btn', { on: boardTab === 'field' }]"
+          @click="boardTab = 'field'"
+        >
+          フィールド
+        </button>
+        <button
+          type="button"
+          role="radio"
+          :aria-checked="boardTab === 'board'"
+          :class="['seg-btn', { on: boardTab === 'board' }]"
+          @click="boardTab = 'board'"
+        >
+          得点板
+        </button>
+      </div>
+      <DemoFieldPanel
+        v-if="showField && game.field"
+        :field="game.field"
+        :candidates="demoCandidates"
+        :aim-pins="demoAim"
+        :throw-type="demoType"
+        :throw-types="store.throwTypes"
+        @choose="chooseCandidate"
+        @aim="(p) => (demoAim = p)"
+        @type="(t) => (demoType = t)"
+        @adjust="openAdjust"
+      />
+
       <!-- scoreboard -->
-      <section class="card board-card" aria-label="得点板">
+      <section v-show="!showField" class="card board-card" aria-label="得点板">
         <div class="board">
           <div class="board-left">
             <div class="b-head b-turn num">第{{ scoreboard.currentTurn }}ターン</div>
@@ -538,8 +716,8 @@ function openStats() {
             />
             <span class="track" aria-hidden="true"><span class="thumb" /></span>
             <span class="switch-text">
-              <strong>投擲詳細</strong>
-              <small>{{ currentPlayer?.user ? '投げ方と距離' : '登録者のみ' }}</small>
+              <strong>{{ demoOn ? '記録' : '投擲詳細' }}</strong>
+              <small>{{ currentPlayer?.user ? (demoOn ? '座標から自動' : '投げ方と距離') : '登録者のみ' }}</small>
             </span>
           </label>
           <button class="miss-btn" @click="pressScore(0)">失投</button>
@@ -574,6 +752,17 @@ function openStats() {
       @confirm="onDetailsConfirm"
       @skip="onDetailsSkip"
       @close="showDetailsModal = false"
+    />
+    <DemoMappingSheet
+      v-if="showMapping && game.field"
+      :score="mappingAdjust ? null : pendingScore"
+      :field="game.field"
+      :aim-pins="demoAim"
+      :throw-type="demoType"
+      :recording="mappingRecording"
+      :player-name="currentPlayer?.name ?? ''"
+      @confirm="onMappingConfirm"
+      @close="onMappingClose"
     />
     <RecommendationsModal
       v-if="showRecommend"
@@ -678,6 +867,9 @@ function openStats() {
 .game-body {
   gap: 10px;
   padding: 10px 14px 12px;
+}
+.view-seg {
+  flex: none;
 }
 .nowrap {
   white-space: nowrap;

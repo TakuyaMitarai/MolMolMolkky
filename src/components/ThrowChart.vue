@@ -4,6 +4,7 @@
 // statistics tabs ("これまでの統計" and the expandable rows of
 // "対戦ごとの成功率"). `flat` drops the card frame when nested in a card.
 import { computed } from 'vue'
+import { distanceBin } from '../lib/field.js'
 
 const props = defineProps({
   records: { type: Array, required: true },
@@ -24,14 +25,16 @@ const scoreData = computed(() => {
 
 // Non-gasha: success rate per distance. The 4–12m axis is always drawn in
 // full so a distance keeps its position whether or not it has data yet.
+// Distances measured from coordinates (e.g. 4.3 m) go to the nearest whole metre.
 const distanceData = computed(() => {
   const map = new Map()
   for (let d = 4; d <= 12; d++) map.set(d, { success: 0, total: 0 })
   for (const r of props.records) {
-    const cur = map.get(r.distance) ?? { success: 0, total: 0 }
+    const d = distanceBin(r.distance)
+    const cur = map.get(d) ?? { success: 0, total: 0 }
     cur.total += 1
     if (r.isSuccessful) cur.success += 1
-    map.set(r.distance, cur)
+    map.set(d, cur)
   }
   return [...map.entries()]
     .sort((a, b) => a[0] - b[0])

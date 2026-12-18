@@ -32,8 +32,24 @@ export function createThrowRecord({
   matchId = null,
   matchDate = null,
   gameNumber = null,
+  // Coordinates (demo / map version only). Ground coordinates in metres with the
+  // throwing position at (0, 0). Records without them are the older manual
+  // ones: their `distance` is the value picked by hand.
+  //   distanceSource: 'coord' (distance = |aim| from (0, 0)) or 'manual'
+  //   aim:    { pins:[n…], x, y } — the target before the throw
+  //   fallen: [n…] — pins that fell
+  //   moves:  [{ n, kind:'fallen'|'pushed', from:{x,y}, to:{x,y}, distance, along, lateral }]
+  distanceSource = null,
+  aim = null,
+  fallen = null,
+  moves = null,
 }) {
-  return { id, date, throwTypeName, distance, score, isSuccessful, notes, matchId, matchDate, gameNumber }
+  const record = { id, date, throwTypeName, distance, score, isSuccessful, notes, matchId, matchDate, gameNumber }
+  if (distanceSource) record.distanceSource = distanceSource
+  if (aim) record.aim = aim
+  if (fallen) record.fallen = fallen
+  if (moves) record.moves = moves
+  return record
 }
 
 // ----- Throw types -----
@@ -84,6 +100,9 @@ export function createTurnRecord({ playerName, playerIndex, score, isMiss = fals
     seq, // monotonic play-order index within the game (set by recordScore)
     throwRecordId: null, // links to a User.throwRecords entry (stats) when one was saved
     details: null, // { throwTypeName, distance, isSuccessful, notes } when detail was saved
+    // Demo (map) only: where the 12 pins stood before this throw, so undo can
+    // put them back. GameRecord.field holds the positions after the latest throw.
+    fieldBefore: null,
   }
 }
 

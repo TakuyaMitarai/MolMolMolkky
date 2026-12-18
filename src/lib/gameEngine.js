@@ -313,6 +313,8 @@ export function resetForNextGame(inputGame, orderedTeams) {
   game.gameNumber += 1
   game.isFinished = false
   game.winner = null
+  // demo map: a new game starts from the rack again (set up by the game screen)
+  if ('field' in game) game.field = null
   return game
 }
 
@@ -373,6 +375,9 @@ export function undoLastThrow(inputGame) {
 
   const team = game.teams[bestTeam]
   const removed = team.turnHistory.pop()
+
+  // demo map: the pins go back to where they stood before that throw
+  if (removed.fieldBefore) game.field = removed.fieldBefore
 
   rederive(game)
 

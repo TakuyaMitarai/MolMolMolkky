@@ -1,0 +1,161 @@
+// How good a player is, estimated from their throw records — the numbers the
+// strategy simulation draws from. Few records are pulled toward a prior: the
+// average of everyone ("平均プレイヤー"), and below that a built-in default.
+//
+//   hit rate   by throw type and distance (kernel-weighted, shrunk: m = 10)
+//   miss rate  share of 0-point throws
+//   movement   how far a fallen pin travels (along / across the throw), by type
+//   gasha      how many pins a ガシャ throw knocks down on average
+//
+// Distances come from coordinates when a record has them, otherwise from the
+// distance picked by hand in older versions — both are just `record.distance`.
+
+const GASHA = 'ガシャ'
+const SHRINK_M = 10
+const MOVE_K = 5
+const KERNEL_SD = 0.6 // m
+const TABLE_STEP = 0.1 // m
+const TABLE_MAX = 15 // m
+const MISS_DEFAULT = 0.12
+const GASHA_DEFAULT_MEAN = 4
+const DEFAULT_TYPE = '横投げ'
+
+const MOVE_DEFAULT = { along: 0.9, alongSd: 0.5, lateralSd: 0.3 }
+const TYPE_MOVE_DEFAULT = {
+  飛ばし: { along: 1.6, alongSd: 0.7, lateralSd: 0.4 },
+  ふわ投げ: { along: 0.5, alongSd: 0.3, lateralSd: 0.2 },
+  バック: { along: 0.8, alongSd: 0.5, lateralSd: 0.35 },
+  ガシャ: { along: 0.7, alongSd: 0.5, lateralSd: 0.5 },
+}
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
+
+/** Built-in hit rate when nobody has data yet: ~92 % at the rack, falling with distance. */
+export function defaultHitRate(d) {
+  return clamp(0.92 - 0.075 * (d - 3.5), 0.2, 0.92)
+}
+
+// Weighted pool-adjacent-violators: the closest non-increasing sequence, where
+// spots backed by more throws move less. Works in place.
+function decreasingFit(values, weights) {
+  const blocks = [] // { v, w, len }
+  for (let i = 0; i < values.length; i++) {
+    blocks.push({ v: values[i], w: weights[i], len: 1 })
+    while (blocks.length > 1 && blocks[blocks.length - 2].v < blocks[blocks.length - 1].v) {
+      const b = blocks.pop()
+      const a = blocks.pop()
+      const w = a.w + b.w
+      blocks.push({ v: (a.v * a.w + b.v * b.w) / w, w, len: a.len + b.len })
+    }
+  }
+  let i = 0
+  for (const b of blocks) for (let k = 0; k < b.len; k++) values[i++] = b.v
+}
+
+// Throw types by how often they were used, most used first.
+function typesByUse(records) {
+  const counts = new Map()
+  for (const r of records) counts.set(r.throwTypeName, (counts.get(r.throwTypeName) ?? 0) + 1)
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([name]) => name)
+}
+
+/**
+ * Build a skill model. `prior` is another skill model (normally the average
+ * player) that few records are shrunk toward; without one the defaults are used.
+ */
+export function buildSkill(records = [], prior = null) {
+  const recs = records.filter((r) => r && r.throwTypeName)
+  const rated = recs.filter((r) => r.throwTypeName !== GASHA && Number(r.distance) > 0)
+
+  const tables = new Map()
+  function table(type) {
+    if (tables.has(type)) return tables.get(type)
+    const rs = rated.filter((r) => r.throwTypeName === type)
+    const size = Math.round(TABLE_MAX / TABLE_STEP) + 1
+    const t = new Float64Array(size)
+    const weight = new Float64Array(size)
+    for (let i = 0; i < size; i++) {
+      const d = i * TABLE_STEP
+      let s = 0
+      let n = 0
+      for (const r of rs) {
+        const w = Math.exp(-((Number(r.distance) - d) ** 2) / (2 * KERNEL_SD * KERNEL_SD))
+        n += w
+        if (r.isSuccessful) s += w
+      }
+      const p0 = prior ? prior.hitRate(type, d) : defaultHitRate(d)
+      t[i] = (s + SHRINK_M * p0) / (n + SHRINK_M)
+      weight[i] = n + SHRINK_M
+    }
+    decreasingFit(t, weight) // farther is never easier
+    tables.set(type, t)
+    return t
+  }
+
+  function hitRate(type, d) {
+    const t = table(type === GASHA ? preferredType : type)
+    const i = clamp(Math.round(d / TABLE_STEP), 0, t.length - 1)
+    return t[i]
+  }
+
+  const missPrior = prior ? prior.missRate : MISS_DEFAULT
+  const misses = rated.filter((r) => Number(r.score) === 0).length
+  const missRate = (misses + SHRINK_M * missPrior) / (rated.length + SHRINK_M)
+
+  const usedTypes = typesByUse(rated)
+  const preferredType = usedTypes[0] ?? prior?.preferredType ?? DEFAULT_TYPE
+
+  const moveCache = new Map()
+  function move(type) {
+    if (moveCache.has(type)) return moveCache.get(type)
+    const base = prior ? prior.move(type) : TYPE_MOVE_DEFAULT[type] ?? MOVE_DEFAULT
+    const along = []
+    const lateral = []
+    for (const r of recs) {
+      if (r.throwTypeName !== type || !Array.isArray(r.moves)) continue
+      for (const m of r.moves) {
+        if (m.kind === 'fallen' && Number.isFinite(m.along)) {
+          along.push(m.along)
+          lateral.push(m.lateral ?? 0)
+        }
+      }
+    }
+    const n = along.length
+    const mean = (along.reduce((a, b) => a + b, 0) + MOVE_K * base.along) / (n + MOVE_K)
+    const varA = (along.reduce((a, b) => a + (b - mean) ** 2, 0) + MOVE_K * base.alongSd ** 2) / (n + MOVE_K)
+    const varL = (lateral.reduce((a, b) => a + b * b, 0) + MOVE_K * base.lateralSd ** 2) / (n + MOVE_K)
+    const out = { along: mean, alongSd: Math.sqrt(varA), lateralSd: Math.sqrt(varL), samples: n }
+    moveCache.set(type, out)
+    return out
+  }
+
+  const gashaScores = recs.filter((r) => r.throwTypeName === GASHA).map((r) => Number(r.score) || 0)
+  const gashaPrior = prior ? prior.gashaMean : GASHA_DEFAULT_MEAN
+  const gashaMean = (gashaScores.reduce((a, b) => a + b, 0) + MOVE_K * gashaPrior) / (gashaScores.length + MOVE_K)
+
+  function count(type, d = null, width = 0.5) {
+    return rated.filter(
+      (r) => r.throwTypeName === type && (d == null || Math.abs(Number(r.distance) - d) <= width)
+    ).length
+  }
+
+  return { hitRate, missRate, preferredType, usedTypes, move, gashaMean, count, total: recs.length }
+}
+
+/** The average player: everyone's records pooled (used for guests and as the prior). */
+export function buildAverageSkill(users = []) {
+  return buildSkill(users.flatMap((u) => u.throwRecords ?? []))
+}
+
+/** Skill model per player of a game (player id → model). Guests get the average player. */
+export function skillsForGame(game, users = []) {
+  const average = buildAverageSkill(users)
+  const map = new Map()
+  for (const team of game?.teams ?? []) {
+    for (const p of team.players) {
+      const user = p.user ? users.find((u) => u.id === p.user.id || u.name === p.user.name) : null
+      map.set(p.id, user ? buildSkill(user.throwRecords, average) : average)
+    }
+  }
+  return { average, byPlayer: map }
+}

@@ -46,6 +46,24 @@
     含まれるため Undo で得点・詳細とも元に戻る。
   - **ゲスト/記録なしのターン**: 得点/失投のみの簡易編集。
 
+### デモ版（手動マッピング）
+- ホーム画面の「デモ版（手動マッピング）」スイッチ（`store.demoMode`、localStorage に保存）。
+  **オフのときは今までの動きのまま**。要件定義書 §15 に対応。
+- 座標は **投げる位置（モルッカーリ中心）を (0, 0)**、前方 +y、右 +x、単位 m（`lib/field.js`）。
+  初期配置は最前列が 3.5 m、スキットル間隔 6 cm。
+- 対戦画面に「フィールド｜得点板」の切り替え。フィールドでは候補（勝率の高い順に3つ）、地図、
+  狙い、投げ方を出す（`DemoFieldPanel`）。候補は `lib/strategy.js` の簡略 L3（3ターン先読みの
+  モンテカルロ、相手と自分の後の手は単純な決まり、状態ごとに固定シードで毎回同じ結果）。
+- 得点を押すと `DemoMappingSheet`: 動いたピンを地図でタップ／ドラッグして置く（10 cm 吸着）。
+  1本なら得点の番号のピンを追う。複数本は倒れたピンを選び、狙いを入れる。「記録しない」でも地図は更新。
+- `GameRecord.field` = 最新の12本の位置、`TurnRecord.fieldBefore` = その投擲の前の位置
+  （Undo で戻す）。次のゲーム・リセットでは `field = null` → 画面が初期配置を置く。
+- 座標つきの投擲記録: `distanceSource:'coord'`、`aim {pins,x,y}`、`fallen`、`moves`
+  （from/to と投げた方向に沿った分・横の分）。**距離 = (0,0) と狙いの2点間の距離**。
+  座標のない旧記録は手で選んだ距離のまま（`distanceSource` なし）。統計の棒グラフは整数 m に丸める。
+- 腕前モデル `lib/skill.js`: 投げ方×距離の命中率（カーネル平滑＋縮小推定 m=10、遠いほど下がる
+  よう単調化）、失投率、投げ方別の移動距離、ガシャの平均本数。ゲストは全員の平均。
+
 ## アーキテクチャ
 
 - **Vue 3**（Composition API / `<script setup>`） + **Vite** + **Pinia** + **Vue Router**。
@@ -65,6 +83,9 @@ src/
     teamLabel.js          チーム表示名（全プレイヤー名を & で連結）
     recommendations.js    スキットル推薦
     gameStats.js          統計「対戦ごとの成功率」タブの集計（対戦単位、ガシャは平均本数）
+    field.js              デモ: 座標（投げる位置 = (0,0)）、初期配置、2点間の距離、移動、吸着
+    skill.js              デモ: 投擲記録からの腕前モデル（平均プレイヤーへの縮小推定）
+    strategy.js           デモ: 候補ごとの勝率（簡略 L3 モンテカルロ）と理由の文
     csv.js                単一CSV の直列化/パース（RFC4180 風）
     persistence.js        localStorage load/save/clear
   views/                  画面（ルートに対応）
@@ -77,6 +98,9 @@ src/
     SkittleFormation.vue  ホームの紋章（スキットル12本の初期配置）
     TeamOrderModal.vue    投げる順番（矢印で入替 / シャッフル演出）
     ThrowDetails / EditTurn / PlayerSelection / Recommendations … 各モーダル
+    FieldMap.vue          デモ: 上から見た地図（SVG、座標は m）。editable でピンを置ける
+    DemoFieldPanel.vue    デモ: 候補・地図・狙い・投げ方
+    DemoMappingSheet.vue  デモ: 得点後に動いたピンを置き、倒れたピンと狙いを決める
 ```
 
 ### 元 Swift ファイル → Vue 対応表
@@ -109,10 +133,12 @@ Swift は端末の Documents に JSON 保存していたが、GitHub Pages に�
      CSVに無い既存ユーザーは保持。上書きが必要なら `replaceFromCsv` を使う。
 
 ### CSV 仕様（範囲＝ユーザー＋投擲記録）
-ヘッダー: `name,registrationDate,recordDate,throwTypeName,distance,score,isSuccessful,notes,matchId,matchDate,gameNumber`
+ヘッダー: `name,registrationDate,recordDate,throwTypeName,distance,score,isSuccessful,notes,matchId,matchDate,gameNumber,distanceSource,aimPins,aimX,aimY,fallen,moves`
 - 1行＝1投擲記録。
 - 末尾3列はその投擲のゲーム（`GameRecord.id` / `GameRecord.date` / 第Nゲーム）。練習の記録は空。
   3列が無い古い CSV もそのまま読める。
+- その後ろ6列は座標（デモ版の記録だけ。手動の記録は空）。`aimPins`/`fallen` は空白区切りの番号、
+  `moves` は `n:f|p:x0,y0>x1,y1` を `;` でつなぐ（f = 倒れた、p = 押されて動いた）。
 - 投擲ゼロの登録ユーザーは `recordDate` 以降が空の「ユーザーのみ行」で1行出力し、復元時も保持。
 - 日付は ISO 8601。カンマ/引用符/改行は RFC4180 風にクォートエスケープ。
 - `gameHistory` とカスタム投げ方は CSV 対象外（localStorage のみ）。
