@@ -153,7 +153,9 @@ export function buildMoves(before, after, fallen = []) {
  *              that was not the one aimed at
  */
 export function coordSuccess({ aimPins, fallen, score, throwTypeName, aimKind = null }) {
-  if (aimKind === AIM_MULTI) return false // 複数ピン: no success, only what fell
+  // 複数ピン狙い (k pins): success = exactly k pins fell (k points). Older 複数ピン
+  // records have no aim and no success.
+  if (aimKind === AIM_MULTI) return aimPins?.length >= 2 && fallen.length === aimPins.length
   if (throwTypeName === GASHA || aimKind === AIM_BREAK) return score > 0
   return fallen.length === 1 && aimPins.includes(fallen[0])
 }
@@ -163,8 +165,8 @@ export function coordSuccess({ aimPins, fallen, score, throwTypeName, aimKind = 
  * after the throw. `fallen` = the pins that fell (one pin = the score's number).
  */
 export function coordRecordFields({ before, after, aimPins, fallen, score, throwTypeName, aimKind = AIM_SINGLE }) {
-  // a 複数ピン throw has no aim; its distance is to the middle of what fell
-  const aim = aimKind === AIM_MULTI ? null : aimTarget(before, aimPins)
+  // the distance is to the middle of the aimed pins (older 複数ピン had no aim: what fell)
+  const aim = aimPins?.length && !(aimKind === AIM_MULTI && aimPins.length < 2) ? aimTarget(before, aimPins) : null
   const where = aim ?? aimTarget(before, fallen)
   const isSuccessful = coordSuccess({ aimPins, fallen, score, throwTypeName, aimKind })
   return {
@@ -278,6 +280,21 @@ export function isOpeningThrow(game) {
 }
 
 /** A viewport (metres) around the pins, with margins and a fixed aspect ratio. */
+/**
+ * A view of every pin with room around it (more room when they are spread out),
+ * and a wider margin on the right, where the map's zoom buttons sit, so no pin
+ * starts under them.
+ */
+export function pickView(field, aspect = 0.6) {
+  const xs = field.map((p) => p.x)
+  const ys = field.map((p) => p.y)
+  const spanX = Math.max(...xs) - Math.min(...xs)
+  const span = Math.max(spanX, Math.max(...ys) - Math.min(...ys))
+  const m = 0.12 + 0.08 * span
+  const w = Math.max(0.6, spanX + 2 * m)
+  return fitView(field, { left: m, right: m + 0.28 * w, back: m, front: m, minW: 0.6, aspect })
+}
+
 export function fitView(field, { left = 0.4, right = 0.4, back = 0.3, front = 0.4, minW = 1, aspect = 0.8 } = {}) {
   const xs = field.map((p) => p.x)
   const ys = field.map((p) => p.y)

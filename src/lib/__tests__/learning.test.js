@@ -4,6 +4,11 @@ import {
   predict,
   learn,
   learnAny,
+  predict3,
+  learn3,
+  groupContext,
+  groupOutcomes,
+  mixStart,
   buildModels,
   modelsFor,
   modelsToCsv,
@@ -21,9 +26,34 @@ const logit = (p) => Math.log(p / (1 - p))
 
 describe('one model', () => {
   it('says the starting value until it has learned something', () => {
-    const m = newModel('success', '*', '横投げ')
+    const m = newModel('spread', '*', '横投げ')
     expect(predict(m, 0.7, [1, 0, 0, 0, 0])).toBeCloseTo(0.7, 6)
     expect(predict(null, 0.3, [])).toBeCloseTo(0.3, 6)
+    const m3 = newModel('single', '*', '横投げ')
+    const p = predict3(m3, [0.5, 0.2, 0.3], [1, 0, 0, 0, 0])
+    expect(p[0]).toBeCloseTo(0.5, 6)
+    expect(p[1]).toBeCloseTo(0.2, 6)
+    expect(p[2]).toBeCloseTo(0.3, 6)
+  })
+
+  it('learns three outcomes (success / zero / other) on top of the start', () => {
+    const m = newModel('single', '*', '横投げ')
+    const rng = mulberry32(9)
+    // truth: far throws (x[1] = 1) miss more and succeed less than the start says
+    for (let i = 0; i < 4000; i++) {
+      const far = rng() < 0.5 ? 1 : 0
+      const x = [1, far, 0, 0, 0]
+      const truth = far ? [0.3, 0.4, 0.3] : [0.6, 0.1, 0.3]
+      const u = rng()
+      const cls = u < truth[0] ? 0 : u < truth[0] + truth[1] ? 1 : 2
+      learn3(m, [0.5, 0.2, 0.3], x, cls)
+    }
+    const near = predict3(m, [0.5, 0.2, 0.3], [1, 0, 0, 0, 0])
+    const far = predict3(m, [0.5, 0.2, 0.3], [1, 1, 0, 0, 0])
+    expect(near[0]).toBeGreaterThan(0.55)
+    expect(near[1]).toBeLessThan(0.15)
+    expect(far[0]).toBeLessThan(0.36)
+    expect(far[1]).toBeGreaterThan(0.34)
   })
 
   it('finds a correction on top of the start', () => {
@@ -86,7 +116,7 @@ describe('models from records', () => {
 
   it('learns that a crowded target rarely falls alone, and beats the start', () => {
     const set = buildModels(players(world(200)))
-    const ev = evaluation(set).find((e) => e.kind === 'success' && e.type === '横投げ')
+    const ev = evaluation(set).find((e) => e.kind === 'singleA' && e.type === '横投げ')
     expect(ev.n).toBe(200)
     expect(ev.logLossModel).toBeLessThan(ev.logLossStart)
     const spread = evaluation(set).find((e) => e.kind === 'spread')
@@ -95,9 +125,9 @@ describe('models from records', () => {
 
   it('switches a player to their own model after 20 一品狙い of a type', () => {
     const few = buildModels(players(world(SWITCH_AT - 1)))
-    expect(modelsFor(few, 'A').success('横投げ')).toBe(modelsFor(few, null).success('横投げ'))
+    expect(modelsFor(few, 'A').single('横投げ')).toBe(modelsFor(few, null).single('横投げ'))
     const enough = buildModels(players(world(SWITCH_AT)))
-    expect(modelsFor(enough, 'A').success('横投げ')).not.toBe(modelsFor(enough, null).success('横投げ'))
+    expect(modelsFor(enough, 'A').single('横投げ')).not.toBe(modelsFor(enough, null).single('横投げ'))
     expect(modelsFor(enough, 'A').spread('横投げ')).toBe(modelsFor(enough, null).spread('横投げ')) // shared by everyone
   })
 
@@ -108,13 +138,75 @@ describe('models from records', () => {
     const base = parseModelsCsv(csv)
     expect(base.models.size).toBe(set.models.size)
     expect(base.until).toBe(records[39].date)
-    const m0 = set.models.get('*|success|横投げ')
-    const b0 = base.models.get('*|success|横投げ')
+    const m0 = set.models.get('*|single|横投げ')
+    const b0 = base.models.get('*|single|横投げ')
     expect([...b0.w].map((v) => v.toFixed(4))).toEqual([...m0.w].map((v) => v.toFixed(4)))
     // starting from the base, only the 20 newer throws are learned
     const more = buildModels(players(records), base)
     expect(more.records).toBe(20)
     expect(parseModelsCsv('name,foo\n1,2')).toBeNull()
+    // an older file (success / failure models) has nothing usable now
+    const old = 'kind,scope,throwType,dim,samples,throws,lambda,gamma,weights,precision,trainedUntil\nsuccess,*,横投げ,5,1,1,4,1,0 0 0 0 0,' + Array(25).fill(0).join(' ') + ',2026-01-01'
+    expect(parseModelsCsv(old)).toBeNull()
+  })
+
+  it('learns k本狙い: a pin right behind the front pin falls with it', () => {
+    // aim at 7 and 8; 8 stands right behind 7 in some throws (both fall when 7 is hit)
+    // and 30 cm to the side in others (7 falls alone)
+    const records = []
+    const rng = mulberry32(21)
+    for (let i = 0; i < 300; i++) {
+      const behind = i % 2 === 0
+      const field = initialField().map((p) => ({ n: p.n, x: (p.n - 6.5) * 0.6, y: 5 }))
+      const f7 = field.find((p) => p.n === 7)
+      const f8 = field.find((p) => p.n === 8)
+      f8.x = behind ? f7.x : f7.x + 0.3
+      f8.y = behind ? 5.08 : 5
+      const hit = rng() < 0.85
+      const fallen = hit ? (behind ? [7, 8] : [7]) : []
+      records.push({
+        id: `m${i}`,
+        date: new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString(),
+        throwTypeName: '横投げ',
+        score: fallen.length === 1 ? 7 : fallen.length,
+        isSuccessful: fallen.length === 2,
+        distanceSource: 'coord',
+        aimKind: 'multi',
+        aim: { pins: [7, 8], x: f7.x, y: 5 },
+        fallen,
+        fieldBefore: field,
+      })
+    }
+    const set = buildModels([{ name: 'A', records, reachOf: () => 0.85 }])
+    const ev = evaluation(set).find((e) => e.kind === 'multiA')
+    expect(ev.n).toBe(300)
+    expect(ev.logLossModel).toBeLessThan(ev.logLossStart)
+    const model = modelsFor(set, 'A').multi('横投げ')
+    expect(model).toBe(set.models.get('A|multi|横投げ')) // 300 throws: their own
+    const p = (r) => {
+      const g = groupContext(r.fieldBefore, [7, 8])
+      return predict3(model, mixStart(groupOutcomes(r.fieldBefore, g), 0.85), g.x)[0]
+    }
+    expect(p(records[0])).toBeGreaterThan(0.7) // 8 right behind 7: both fall
+    expect(p(records[1])).toBeLessThan(0.2) // 8 to the side: 7 alone
+  })
+
+  it('describes an aimed group: front pin, how many, how tight', () => {
+    const field = [
+      { n: 1, x: 0, y: 4 },
+      { n: 2, x: 0, y: 4.08 },
+      { n: 3, x: 0.07, y: 4.04 },
+      { n: 4, x: 1, y: 5 },
+    ]
+    const g = groupContext(field, [3, 2, 1])
+    expect(g.pins).toEqual([1, 2, 3])
+    expect(g.k).toBe(3)
+    expect(g.front).toBe(1)
+    expect(g.x).toHaveLength(6)
+    expect(groupContext(field, [1])).toBeNull()
+    const out = groupOutcomes(field, g)
+    expect(out.hit[1]).toBe(0) // the front pin fell: never a zero
+    expect(out.hit[0] + out.hit[1] + out.hit[2]).toBeCloseTo(1)
   })
 
   it('describes a pin by its offset turned to the throw', () => {

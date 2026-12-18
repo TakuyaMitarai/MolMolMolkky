@@ -118,6 +118,25 @@ describe('CSV with coordinates', () => {
     ])
     expect(coord.moves[1].to).toEqual({ x: pinOf(after, 9).x, y: 5.6 })
   })
+
+  it('keeps a miss (nothing fell) and a k本狙い through CSV', () => {
+    const before = initialField()
+    const u = createUser('山田')
+    u.throwRecords.push(
+      createThrowRecord({
+        throwTypeName: '横投げ',
+        score: 0,
+        ...coordRecordFields({ before, after: before, aimPins: [5, 11], fallen: [], score: 0, throwTypeName: '横投げ', aimKind: 'multi' }),
+        fieldBefore: before,
+      })
+    )
+    const [back] = parseCsv(serializeCsv([u]))
+    const [miss] = back.throwRecords
+    expect(miss.fallen).toEqual([])
+    expect(miss.aimKind).toBe('multi')
+    expect(miss.aim.pins).toEqual([5, 11])
+    expect(miss.isSuccessful).toBe(false)
+  })
 })
 
 describe('engine keeps the map in step', () => {

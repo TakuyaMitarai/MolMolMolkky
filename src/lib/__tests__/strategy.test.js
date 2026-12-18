@@ -167,4 +167,28 @@ describe('recommend', () => {
     expect(Math.max(...multi.map((r) => r.expCount))).toBeGreaterThan(2) // the fall spreads in the rack
     expect(pinOf(initialField(), 1)).toBeTruthy()
   })
+
+  it('aims at k pins: exactly k fall more often when the back pin stands right behind the front one', () => {
+    // two pins at 5 m; 10 right behind 9, or 10 cm to its side
+    const far = spread().map((p) => ({ ...p, y: p.y + 4 }))
+    const behind = far.map((p) => (p.n === 9 ? { n: 9, x: 0, y: 5 } : p.n === 10 ? { n: 10, x: 0, y: 5.07 } : p))
+    const beside = far.map((p) => (p.n === 9 ? { n: 9, x: 0, y: 5 } : p.n === 10 ? { n: 10, x: 0.16, y: 5 } : p))
+    const g = duel(48, 20) // 2 points to win: 2 pins win
+    const two = (field) =>
+      recommend({ game: g, field, skillOf, trials: 200 }).find((c) => c.action.kind === 'multi' && c.action.pins.join() === '9,10')
+    const a = two(behind)
+    const b = two(beside)
+    expect(a.pHit).toBeGreaterThan(b.pHit + 0.2)
+    expect(a.outcome.success + a.outcome.other + a.outcome.zero).toBeCloseTo(1)
+    expect(a.reason.kind).toBe('上がり')
+    expect(a.reason.text).toMatch(/ちょうど2本\d+%・それ以外\d+%・0点\d+%/)
+  })
+
+  it('never offers a k本狙い that would go over 50', () => {
+    const g = duel(47, 20) // needs 3
+    const res = recommend({ game: g, field: initialField(), skillOf, trials: 20 })
+    const multi = res.filter((r) => r.action.kind === 'multi')
+    expect(multi.length).toBeGreaterThan(0)
+    expect(Math.max(...multi.map((r) => r.action.pins.length))).toBeLessThanOrEqual(3)
+  })
 })

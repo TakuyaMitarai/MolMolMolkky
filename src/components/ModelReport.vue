@@ -23,16 +23,27 @@ const types = computed(() => {
 const type = ref(null)
 const shownType = computed(() => (types.value.includes(type.value) ? type.value : types.value[0] ?? null))
 
+// the 3-way models (success / zero / other) are judged on success and on zero, each against the rest
 const KINDS = [
-  { kind: 'success', title: '成功', what: '一品狙いで、狙いの1本だけが倒れたか', pos: '成功' },
-  { kind: 'failTarget', title: '失敗したとき、狙いも倒れたか', what: '一品狙いの失敗のうち、狙いのピンも倒れていたか', pos: '狙いも倒れた' },
-  { kind: 'failPin', title: '失敗したとき、周りのピン', what: '一品狙いの失敗で、狙いの近くの各ピンが倒れたか', pos: '倒れた' },
+  { kind: 'singleA', title: '1本狙い: 成功', what: '狙った1本だけが倒れたか', pos: '成功' },
+  { kind: 'singleZ', title: '1本狙い: 0点', what: '何も倒れなかったか', pos: '0点' },
+  { kind: 'failTarget', title: '1本狙いの「それ以外」: 狙いも倒れたか', what: '成功でも0点でもなかったとき、狙ったピンも倒れていたか', pos: '狙いも倒れた' },
+  { kind: 'failPin', title: '1本狙いの「それ以外」: 周りのピン', what: '成功でも0点でもなかったとき、狙いの近くの各ピンが倒れたか', pos: '倒れた' },
+  { kind: 'multiA', title: '複数ピン狙い: 成功', what: '狙った本数ちょうどが倒れたか', pos: '成功' },
+  { kind: 'multiZ', title: '複数ピン狙い: 0点', what: '何も倒れなかったか', pos: '0点' },
   { kind: 'spread', title: '倒れの伝わり方', what: '倒れたピンの近くの各ピンに、倒れが伝わったか（全員共通）', pos: '伝わった' },
 ]
 const cards = computed(() =>
   KINDS.map((k) => ({ ...k, e: entries.value.find((e) => e.kind === k.kind && e.type === shownType.value) ?? null }))
 )
 const players = computed(() => (set.value && shownType.value ? playersOf(set.value, shownType.value) : []))
+const aims = (p) =>
+  [
+    { label: '1本狙い', throws: p.single },
+    { label: '複数ピン狙い', throws: p.multi },
+  ]
+    .filter((a) => a.throws > 0)
+    .map((a) => ({ ...a, own: a.throws >= SWITCH_AT }))
 
 const pct = (v) => Math.round(v * 100)
 const better = (e) => (e.logLossStart ? Math.round((1 - e.logLossModel / e.logLossStart) * 100) : 0)
@@ -121,8 +132,10 @@ const baseDate = computed(() => {
       <ul class="who">
         <li v-for="p in players" :key="p.name">
           <b>{{ p.name }}</b>
-          <span class="num">{{ p.throws }}投</span>
-          <span :class="['tag', { outline: !p.own }]">{{ p.own ? '本人のモデル' : `全員のモデル（あと${SWITCH_AT - p.throws}投）` }}</span>
+          <span v-for="a in aims(p)" :key="a.label" class="aim">
+            <span class="num">{{ a.label }} {{ a.throws }}投</span>
+            <span :class="['tag', { outline: !a.own }]">{{ a.own ? '本人' : `全員（あと${SWITCH_AT - a.throws}投）` }}</span>
+          </span>
         </li>
       </ul>
     </section>
@@ -230,14 +243,20 @@ const baseDate = computed(() => {
 .who li {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   font-size: 0.875rem;
+}
+.who b {
+  min-width: 5.5em;
+}
+.who .aim {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .who .num {
   color: var(--ink-2);
-}
-.who .tag {
-  margin-left: auto;
 }
 .model-card {
   padding: 14px;

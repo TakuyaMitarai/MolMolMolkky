@@ -1,17 +1,19 @@
 <script setup>
-// Demo: what happens after the pins that fell are picked on the rack and
+// Demo: what happens after the pins that fell are picked on the map and
 // 決定 is pressed (or 失投, or 「ピンの位置を直す」).
 //
-//   1 pin      投げ方 → place that pin (aim = that pin, success). 「狙いは別のピン」
-//              picks the pin that was really aimed at → a failure
-//   2+ pins    複数ピン / 一品狙い / 記録しない
-//              複数ピン: no aim (and no success), only 投げ方
-//              一品狙い: the aimed pin and 投げ方 — a failure: more than one pin fell
-//              → place the picked pins (each can be dragged straight away)
-//   失投       the aimed pin and 投げ方 only — positions are not asked
+// Every throw can be recorded with how it was aimed (it is never assumed):
+//   1本狙い       one pin. Success = that pin and nothing else fell
+//   複数ピン狙い  the k pins aimed at (k ≥ 2), tapped on a map; k = how many.
+//                 Success = exactly k pins fell (k points)
+//   1 pin        starts as 1本狙い at that pin (to place it straight away);
+//                「狙いを変える」 opens the aim
+//   2+ pins      the aim first (starts as 複数ピン狙い at the pins that fell),
+//                or 記録しない → then place the pins
+//   失投         the aim and 投げ方 only — positions are not asked
 //   first throw of a game: ガシャ (the word is only used for this throw),
-//              nothing asked but the positions
-//   adjust     correct the map: every pin can be dragged
+//                nothing asked but the positions
+//   adjust       correct the map: every pin can be dragged
 // The map slides 15 m ahead and 15 m to each side (FIELD_LIMIT), the same scale.
 //
 // The pins were stood up where they fell before the score is entered.
@@ -24,6 +26,7 @@ import {
   snapPoint,
   buildMoves,
   fitView,
+  pickView,
   dist,
   throwDistance,
   aimTarget,
@@ -31,9 +34,9 @@ import {
   clampToField,
   FIELD_LIMIT,
 } from '../lib/field.js'
-import { aimLabel } from '../lib/strategy.js'
 import { GASHA, AIM_SINGLE, AIM_MULTI, AIM_BREAK } from '../lib/throwTypes.js'
 const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+const byNum = (a, b) => a - b
 
 const props = defineProps({
   mode: { type: String, default: 'throw' }, // 'throw' | 'miss' | 'adjust'
@@ -48,25 +51,27 @@ const props = defineProps({
 const emit = defineEmits(['confirm', 'close'])
 
 const count = props.selected.length
-const multi = count >= 2
-const score = props.mode === 'miss' ? 0 : count === 1 ? props.selected[0] : count
+const several = count >= 2
+const isMiss = props.mode === 'miss'
+const score = isMiss ? 0 : count === 1 ? props.selected[0] : count
 const recordable = props.recording && props.mode !== 'adjust'
 
-const kind = ref(props.opening ? 'gasha' : multi ? null : 'single') // 'single' | 'gasha' (opening) | 'multi' | 'aim' | 'none'
+// 'single' 1本狙い | 'multi' 複数ピン狙い | 'gasha' (the opening) | 'none' (not recorded)
+const kind = ref(props.opening ? 'gasha' : several ? 'multi' : 'single')
+const aim = ref(props.opening ? [...ALL] : several ? [...props.selected].sort(byNum) : count === 1 ? [props.selected[0]] : [])
 const type = ref(props.opening ? GASHA : props.defaultType === GASHA ? '横投げ' : props.defaultType)
-const aimPin = ref(null) // for 一品狙い and 失投
-const otherAim = ref(null) // 1 pin: the pin really aimed at, when it was not the one that fell
-const choosingOther = ref(false)
 
-const firstStep = props.mode === 'adjust' ? 'place' : props.mode === 'miss' ? 'miss' : multi && recordable && !props.opening ? 'kind' : 'place'
+const firstStep = props.mode === 'adjust' ? 'place' : isMiss ? 'aim' : several && recordable && !props.opening ? 'aim' : 'place'
 const step = ref(firstStep)
+const fromPlace = ref(false) // the aim was opened from the place step
 
 const pins = ref(cloneField(props.field))
 // adjust: every pin. One pin down: only that pin. Several down: every pin —
 // the ones still standing may have been pushed (they keep their plain colour)
-const movable = props.mode === 'adjust' || multi ? ALL : [...props.selected]
+const movable = props.mode === 'adjust' || several ? ALL : [...props.selected]
 const active = ref(props.mode === 'adjust' ? null : movable[0] ?? null)
 const view = fitView(props.field, { left: 0.9, right: 0.9, back: 0.5, front: 2.2, minW: 2.4, aspect: 1.05 })
+const aimView = pickView(props.field, 0.75)
 // the map can slide over the whole area where pins may be put (a little margin to see the edge)
 const bounds = {
   minX: FIELD_LIMIT.minX - 0.3,
@@ -79,22 +84,47 @@ const fallen = computed(() => (props.mode === 'throw' ? props.selected : []))
 const moves = computed(() => buildMoves(props.field, pins.value, fallen.value))
 const nonGashaTypes = computed(() => props.throwTypes.filter((t) => t.name !== GASHA))
 
-const aimPins = computed(() => {
-  if (props.mode === 'miss') return aimPin.value ? [aimPin.value] : []
-  if (kind.value === 'single') return otherAim.value && type.value !== GASHA ? [otherAim.value] : [props.selected[0]]
-  if (kind.value === 'aim') return aimPin.value ? [aimPin.value] : []
-  if (kind.value === 'gasha') return ALL // the opening: the whole rack
-  return [] // 複数ピン: no aim
-})
+const aimKind = computed(() => (kind.value === 'gasha' ? AIM_BREAK : kind.value === 'multi' ? AIM_MULTI : AIM_SINGLE))
+const aimReady = computed(() => (kind.value === 'single' ? aim.value.length === 1 : kind.value === 'multi' ? aim.value.length >= 2 : true))
 const willRecord = computed(() => recordable && kind.value !== 'none')
-const aimDistance = computed(() => (aimPins.value.length ? throwDistance(aimTarget(props.field, aimPins.value)) : null))
+const aimDistance = computed(() => (aim.value.length ? throwDistance(aimTarget(props.field, aim.value)) : null))
 const success = computed(() =>
-  coordSuccess({ aimPins: aimPins.value, fallen: fallen.value, score, throwTypeName: type.value })
+  coordSuccess({ aimPins: aim.value, fallen: fallen.value, score, throwTypeName: type.value, aimKind: aimKind.value })
 )
-const showOtherAim = computed(() => kind.value === 'single' && willRecord.value && !props.opening && type.value !== GASHA)
-function chooseOther(n) {
-  otherAim.value = n === props.selected[0] ? null : n
-  choosingOther.value = false
+const aimText = computed(() => {
+  if (kind.value === 'gasha') return 'ガシャ'
+  if (kind.value === 'multi') return aim.value.length >= 2 ? `${aim.value.length}本狙い（${aim.value.join('・')}）` : '複数ピン狙い'
+  return aim.value.length ? `${aim.value[0]}番を1本狙い` : '1本狙い'
+})
+const verdict = computed(() => {
+  if (!aimReady.value) return kind.value === 'multi' ? '狙ったピンを2本以上選んでください' : '狙ったピンを1本選んでください'
+  if (success.value) return kind.value === 'multi' ? `成功（ちょうど${aim.value.length}本）` : '成功'
+  if (!fallen.value.length) return '失敗（0点）'
+  if (kind.value === 'multi') return `失敗（${count}本倒れた）`
+  return count === 1 ? `失敗（倒れたのは${props.selected[0]}番）` : `失敗（${count}本倒れた）`
+})
+
+function setKind(k) {
+  if (k === kind.value) return
+  kind.value = k
+  if (k === 'single') aim.value = count === 1 ? [props.selected[0]] : aim.value.length === 1 ? aim.value : []
+  else if (several && aim.value.length < 2) aim.value = [...props.selected].sort(byNum)
+}
+function tapAim({ n }) {
+  if (kind.value === 'single') aim.value = [n]
+  else aim.value = aim.value.includes(n) ? aim.value.filter((m) => m !== n) : [...aim.value, n].sort(byNum)
+}
+function openAim() {
+  fromPlace.value = true
+  step.value = 'aim'
+}
+function skipRecord() {
+  kind.value = 'none'
+  step.value = 'place'
+}
+function backToAim() {
+  if (kind.value === 'none') kind.value = several ? 'multi' : 'single'
+  step.value = 'aim'
 }
 
 const activeInfo = computed(() => {
@@ -103,18 +133,6 @@ const activeInfo = computed(() => {
   const was = pinOf(props.field, active.value)
   return { n: active.value, x: now.x, y: now.y, moved: dist(now, was), d: throwDistance(now) }
 })
-
-function chooseKind(k) {
-  kind.value = k
-  if (k === 'gasha') type.value = GASHA
-  else if (type.value === GASHA) type.value = props.defaultType === GASHA ? '横投げ' : props.defaultType
-  step.value = k === 'aim' ? 'aim' : 'place'
-}
-const aimKind = computed(() => (kind.value === 'gasha' ? AIM_BREAK : kind.value === 'multi' ? AIM_MULTI : AIM_SINGLE))
-function back() {
-  if (step.value === 'place' && kind.value === 'aim') step.value = 'aim'
-  else step.value = 'kind'
-}
 
 function pick({ n }) {
   if (movable.includes(n)) active.value = n
@@ -134,9 +152,9 @@ function resetActive() {
 
 function confirm(record) {
   emit('confirm', {
-    field: props.mode === 'miss' ? cloneField(props.field) : pins.value,
+    field: isMiss ? cloneField(props.field) : pins.value,
     fallen: fallen.value,
-    aimPins: aimPins.value,
+    aimPins: aim.value,
     aimKind: aimKind.value,
     type: type.value,
     record: record && willRecord.value,
@@ -145,15 +163,14 @@ function confirm(record) {
 
 const title = computed(() => {
   if (props.mode === 'adjust') return 'ピンの位置を直す'
-  if (props.mode === 'miss') return '失投 — 狙ったピン'
-  if (step.value === 'kind') return `${count}本倒れた（${score}点）`
-  if (step.value === 'aim') return '狙ったピン'
-  return multi ? `${count}本（${score}点）を置く` : `${score}番を置く`
+  if (isMiss) return '失投 — 狙い'
+  if (step.value === 'aim') return count === 1 ? `狙い — ${score}番が倒れた` : `狙い — ${count}本倒れた（${score}点）`
+  return several ? `${count}本（${score}点）を置く` : `${score}番を置く`
 })
 const sub = computed(() => {
   if (props.mode === 'adjust') return '今の地図を直します。投擲の記録は変わりません'
-  if (props.mode === 'miss') return `${props.playerName}さんの失投を記録します。位置は聞きません`
-  if (step.value === 'kind') return 'どの投げ方でしたか'
+  if (isMiss) return `${props.playerName}さんの失投を記録します。位置は聞きません`
+  if (step.value === 'aim') return 'どこを狙いましたか'
   if (props.opening) return '最初の1投（ガシャ）。立て直した位置に置いてください'
   return willRecord.value ? `${props.playerName}さんの投擲を座標つきで記録します` : '記録はせず、地図だけ更新します'
 })
@@ -162,40 +179,38 @@ const fmt2 = (v) => v.toFixed(2)
 
 <template>
   <BottomSheet :title="title" :sub="sub" close-text="入力をやめる" @close="emit('close')">
-    <!-- 2+ pins: how was it thrown -->
-    <div v-if="step === 'kind'" class="kinds">
-      <button class="kind" @click="chooseKind('multi')">
-        <strong>複数ピン</strong>
-        <span>まとめて倒しにいった。狙いは聞かず、投げ方だけ選びます</span>
-      </button>
-      <button class="kind" @click="chooseKind('aim')">
-        <strong>一品狙い</strong>
-        <span>1本を狙って、ほかも倒れた。失敗として記録します。次に狙いを選びます</span>
-      </button>
-      <button class="kind quiet" @click="chooseKind('none')">
-        <strong>記録しない</strong>
-        <span>位置だけ置いて、投擲の記録は残さない</span>
-      </button>
-    </div>
-
-    <!-- 一品狙い / 失投: which pin was aimed, and how -->
-    <template v-if="step === 'aim' || step === 'miss'">
-      <div class="group">
-        <span class="label">狙ったピン</span>
-        <div class="pin-grid">
-          <button
-            v-for="n in 12"
-            :key="'aim' + n"
-            type="button"
-            :class="['pin-key', 'pick', { selected: aimPin === n }]"
-            :aria-pressed="aimPin === n"
-            @click="aimPin = n"
-          >
-            {{ n }}
-          </button>
-        </div>
+    <!-- how it was aimed: 1本狙い or 複数ピン狙い, the pins tapped on the map -->
+    <template v-if="step === 'aim'">
+      <div class="seg" role="radiogroup" aria-label="狙いの種類">
+        <button type="button" role="radio" :aria-checked="kind === 'single'" :class="['seg-btn', { on: kind === 'single' }]" @click="setKind('single')">
+          1本狙い
+        </button>
+        <button type="button" role="radio" :aria-checked="kind === 'multi'" :class="['seg-btn', { on: kind === 'multi' }]" @click="setKind('multi')">
+          複数ピン狙い
+        </button>
       </div>
       <div class="group">
+        <p class="how">
+          <template v-if="kind === 'single'">狙ったピンをタップします。</template>
+          <template v-else>狙ったピンをすべてタップします。選んだ本数が「何本狙い」になり、ちょうどその本数が倒れたら成功です。</template>
+          <template v-if="fallen.length">空色が倒れたピンです。</template>
+        </p>
+        <FieldMap
+          :pins="field"
+          :view="aimView"
+          :selected="aim"
+          :fallen="fallen"
+          :min-pin-px="13"
+          label="狙ったピンを選ぶ地図"
+          @pick="tapAim"
+        />
+        <p class="aim-line">
+          <b>{{ aimText }}</b>
+          <span v-if="aimReady && aimDistance != null" class="num">{{ aimDistance }} m</span>
+          <span class="verdict">{{ verdict }}</span>
+        </p>
+      </div>
+      <div v-if="isMiss" class="group">
         <span class="label">投げ方</span>
         <div class="chips" role="radiogroup" aria-label="投げ方">
           <button
@@ -215,54 +230,34 @@ const fmt2 = (v) => v.toFixed(2)
 
     <!-- placing the pins -->
     <template v-if="step === 'place'">
-      <div v-if="(kind === 'single' || kind === 'multi') && willRecord && !opening" class="group">
-        <span class="label">投げ方</span>
-        <div class="chips" role="radiogroup" aria-label="投げ方">
-          <button
-            v-for="t in kind === 'multi' ? nonGashaTypes : throwTypes"
-            :key="t.id"
-            type="button"
-            role="radio"
-            :aria-checked="type === t.name"
-            :class="['chip', { selected: type === t.name }]"
-            @click="type = t.name"
-          >
-            {{ t.name }}
-          </button>
+      <template v-if="willRecord && !opening">
+        <div class="group">
+          <span class="label">投げ方</span>
+          <div class="chips" role="radiogroup" aria-label="投げ方">
+            <button
+              v-for="t in nonGashaTypes"
+              :key="t.id"
+              type="button"
+              role="radio"
+              :aria-checked="type === t.name"
+              :class="['chip', { selected: type === t.name }]"
+              @click="type = t.name"
+            >
+              {{ t.name }}
+            </button>
+          </div>
         </div>
-        <p v-if="kind === 'multi'" class="verdict">複数ピン（{{ count }}本）。成功・失敗はつけません</p>
-      </div>
-      <p v-else-if="willRecord && kind !== 'single' && kind !== 'multi'" class="summary">
-        <span class="label">記録</span>
-        <b>{{ kind === 'gasha' ? 'ガシャ' : `${aimLabel(aimPins)}狙い・${type}` }}</b>
-        <span v-if="aimDistance != null" class="num">{{ aimDistance }} m</span>
-        <span v-if="kind === 'aim'" class="verdict">失敗（{{ count }}本倒れた）</span>
-      </p>
-
-      <!-- 1 pin: the aim is that pin, unless it was not the one aimed at -->
-      <div v-if="showOtherAim" class="group">
         <div class="aim-row">
           <span class="label">狙い</span>
-          <b>{{ aimPins[0] }}番</b>
-          <span class="verdict">{{ success ? '成功' : `失敗（倒れたのは${selected[0]}番）` }}</span>
-          <button type="button" class="link" :aria-expanded="choosingOther" @click="choosingOther = !choosingOther">
-            {{ otherAim ? '選び直す' : '狙いは別のピン' }}
-          </button>
-          <button v-if="otherAim" type="button" class="link" @click="chooseOther(selected[0])">倒れたピンに戻す</button>
+          <b>{{ aimText }}</b>
+          <span class="verdict">{{ verdict }}</span>
+          <button type="button" class="link" @click="openAim">狙いを変える</button>
         </div>
-        <div v-if="choosingOther" class="pin-grid" aria-label="狙ったピン">
-          <button
-            v-for="n in 12"
-            :key="'oa' + n"
-            type="button"
-            :class="['pin-key', 'pick', { selected: aimPins[0] === n }]"
-            :aria-pressed="aimPins[0] === n"
-            @click="chooseOther(n)"
-          >
-            {{ n }}
-          </button>
-        </div>
-      </div>
+      </template>
+      <p v-else-if="willRecord && opening" class="summary">
+        <span class="label">記録</span>
+        <b>ガシャ</b>
+      </p>
 
       <div class="group">
         <p class="how">
@@ -295,28 +290,30 @@ const fmt2 = (v) => v.toFixed(2)
     </template>
 
     <template #footer>
-      <template v-if="step === 'kind'">
-        <span class="foot-note">選ぶと次に進みます</span>
-      </template>
-      <template v-else-if="step === 'aim'">
-        <button class="btn btn-soft narrow" @click="step = 'kind'">戻る</button>
-        <button class="btn btn-primary" :disabled="!aimPin" @click="step = 'place'">
-          {{ aimPin ? '次へ（位置を置く）' : '狙ったピンを選ぶ' }}
+      <template v-if="step === 'aim' && isMiss">
+        <button class="btn btn-soft narrow" @click="confirm(false)">記録しない</button>
+        <button class="btn btn-primary" :disabled="!aimReady" @click="confirm(true)">
+          {{ aimReady ? '記録する' : '狙ったピンを選ぶ' }}
         </button>
       </template>
-      <template v-else-if="step === 'miss'">
-        <button class="btn btn-soft narrow" @click="confirm(false)">記録しない</button>
-        <button class="btn btn-primary" :disabled="!aimPin" @click="confirm(true)">
-          {{ aimPin ? '記録する' : '狙ったピンを選ぶ' }}
+      <template v-else-if="step === 'aim' && fromPlace">
+        <button class="btn btn-primary" :disabled="!aimReady" @click="step = 'place'">
+          {{ aimReady ? 'この狙いにする' : '狙ったピンを選ぶ' }}
+        </button>
+      </template>
+      <template v-else-if="step === 'aim'">
+        <button class="btn btn-soft narrow" @click="skipRecord">記録しない</button>
+        <button class="btn btn-primary" :disabled="!aimReady" @click="step = 'place'">
+          {{ aimReady ? '次へ（位置を置く）' : '狙ったピンを選ぶ' }}
         </button>
       </template>
       <template v-else-if="willRecord">
-        <button v-if="firstStep === 'kind'" class="btn btn-soft narrow" @click="back">戻る</button>
+        <button v-if="firstStep === 'aim'" class="btn btn-soft narrow" @click="backToAim">戻る</button>
         <button v-else class="btn btn-soft narrow" @click="confirm(false)">記録しない</button>
-        <button class="btn btn-primary" @click="confirm(true)">記録する</button>
+        <button class="btn btn-primary" :disabled="!aimReady" @click="confirm(true)">記録する</button>
       </template>
       <template v-else>
-        <button v-if="firstStep === 'kind'" class="btn btn-soft narrow" @click="back">戻る</button>
+        <button v-if="firstStep === 'aim'" class="btn btn-soft narrow" @click="backToAim">戻る</button>
         <button class="btn btn-primary" @click="confirm(false)">位置を確定</button>
       </template>
     </template>
@@ -324,39 +321,6 @@ const fmt2 = (v) => v.toFixed(2)
 </template>
 
 <style scoped>
-.kinds {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.kind {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-height: 64px;
-  padding: 12px 16px;
-  border-radius: 16px;
-  text-align: left;
-  background: var(--sky-50);
-  box-shadow: inset 0 0 0 1.5px var(--sky-200);
-  transition: transform 0.08s ease, background-color 0.12s ease;
-}
-.kind:active {
-  transform: scale(0.98);
-  background: var(--sky-100);
-}
-.kind strong {
-  font-size: 1.0625rem;
-}
-.kind span {
-  font-size: 0.8125rem;
-  color: var(--ink-2);
-}
-.kind.quiet {
-  background: var(--white);
-  box-shadow: inset 0 0 0 1.5px var(--line);
-}
 .summary {
   display: flex;
   align-items: baseline;
@@ -374,6 +338,17 @@ const fmt2 = (v) => v.toFixed(2)
   font-size: 0.8125rem;
   font-weight: 700;
   color: var(--navy);
+}
+.aim-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 8px;
+}
+.aim-line .num {
+  font-size: 0.8125rem;
+  color: var(--ink-2);
 }
 .aim-row {
   display: flex;

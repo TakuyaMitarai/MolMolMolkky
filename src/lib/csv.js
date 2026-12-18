@@ -256,6 +256,8 @@ export function parseCsv(text) {
     }
     const fallenList = pinList(fallen)
     if (fallenList) record.fallen = fallenList
+    // a coordinate record with nothing fallen is a miss (0点): keep it as an empty list
+    else if (record.distanceSource === 'coord') record.fallen = []
     const moveList = decodeMoves(moves)
     if (moveList) record.moves = moveList
     const before = decodeField(fieldBefore)

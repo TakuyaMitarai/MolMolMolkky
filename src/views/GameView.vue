@@ -22,7 +22,7 @@ import EditTurnModal from '../components/EditTurnModal.vue'
 import DemoFieldPanel from '../components/DemoFieldPanel.vue'
 import DemoMappingSheet from '../components/DemoMappingSheet.vue'
 import FieldMap from '../components/FieldMap.vue'
-import { initialField, cloneField, coordRecordFields, isOpeningThrow, fitView } from '../lib/field.js'
+import { initialField, cloneField, coordRecordFields, isOpeningThrow, pickView as fieldPickView } from '../lib/field.js'
 import { recommend } from '../lib/strategy.js'
 import { skillsForGame } from '../lib/skill.js'
 import { defaultTypeName } from '../lib/throwTypes.js'
@@ -59,15 +59,10 @@ const demoOn = computed(() => store.demoMode)
 const boardTab = ref('field') // 'field' | 'board'
 const demoSelected = ref([]) // pins picked on the map before 決定
 const demoTarget = ref([]) // the candidate being looked at (ringed on the map)
-// the pick map: all pins with room around them; margins grow with the spread
+// the pick map: all pins with room around them, clear of the zoom buttons
 const pickView = computed(() => {
   const f = game.value?.field
-  if (!f?.length) return null
-  const xs = f.map((p) => p.x)
-  const ys = f.map((p) => p.y)
-  const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys))
-  const m = 0.12 + 0.08 * span
-  return fitView(f, { left: m, right: m, back: m, front: m, minW: 0.6, aspect: 0.6 })
+  return f?.length ? fieldPickView(f, 0.6) : null
 })
 const showMapping = ref(false)
 const mappingMode = ref('throw') // 'throw' | 'miss' | 'adjust'

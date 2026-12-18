@@ -5,20 +5,31 @@
 // correction from the records:   p = σ(logit(start) + w·x)
 // With no records w = 0, so a model says exactly what the stand-in says.
 //
-// Models, one per throw type (and per person once they have 20 一品狙い of it):
-//   success     一品狙い: did only the aimed pin fall?                person / everyone
-//   failTarget  一品狙い that failed: did the aimed pin fall?         person / everyone
-//   failPin     一品狙い that failed: did this other pin fall?        person / everyone
-//   spread      a pin fell: did the fall reach this pin near it?     everyone
+// Every aimed throw ends in one of three ways (a 3-class logistic regression,
+// the start as offsets: π_k ∝ exp(log(start_k / start_other) + w_k·x)):
+//   success   1本狙い: only the aimed pin fell / k本狙い: exactly k pins fell
+//   zero      nothing fell (a miss — three in a row and the team is out)
+//   other     anything else (more or fewer pins, or another pin instead)
+//
+// Models, one per throw type (and per person once they have 20 throws of that
+// aim kind with it):
+//   single      1本狙い: success / zero / other                       person / everyone
+//   multi       k本狙い (k ≥ 2): success / zero / other               person / everyone
+//   failTarget  1本狙い that ended in "other": did the aimed pin fall? person / everyone
+//   failPin     1本狙い that ended in "other": did this pin fall?      person / everyone
+//   spread      a pin fell: did the fall reach this pin near it?       everyone
 //               (learned from every throw where something fell, ガシャ aside —
 //               the times it did not spread count as much as the times it did)
 // Inputs come from the field before the throw: the distance to the target and,
 // for every other pin, its offset from the target turned to the throw
-// direction (how close, how much ahead, how much to the side).
+// direction (how close, how much ahead, how much to the side). For k本狙い, the
+// aimed group: how many, how far, how tight, how wide across the throw, and how
+// many other pins stand close to it.
 //
 // Learning, one Newton step per sample with a running precision matrix:
-//   D ← γ·D + p(1−p)·x·xᵀ           data part; γ < 1 forgets old throws
-//   w ← w + (λI + D)⁻¹ · (y − p)·x    λ keeps w near 0 (the start) while data is short
+//   D ← γ·D + H                       H = p(1−p)·x·xᵀ (two classes: the softmax
+//                                     Hessian ⊗ x·xᵀ); γ < 1 forgets old throws
+//   w ← w + (λI + D)⁻¹ · gradient     λ keeps w near 0 (the start) while data is short
 // Rebuilding from the records replays them in date order with the same steps.
 // Most pins never fall, so pins far from the action are left out of the
 // samples and the models are judged by calibration and log loss, not accuracy.
@@ -27,18 +38,27 @@ import { PIN_SPACING } from './field.js'
 import { RELEASE_REF, spreadPrior } from './physics.js'
 import { GASHA } from './throwTypes.js'
 
-export const SWITCH_AT = 20 // 一品狙い of a type before a person gets their own model
+export const SWITCH_AT = 20 // throws of an aim kind and type before a person gets their own model
 const HALF_LIFE = 100 // person models: a throw 100 throws ago counts half
 const LAMBDA = 4 // prior strength (toward the stand-in)
+const LAMBDA3 = 10 // the 3-class models: one surprising throw should not move them far
 export const GATE = 0.45 // m between pin edges: farther pins are not modelled
 export const MISS_GATE = 0.6 // m between centres: where a near miss can land
 const NEAR_SCALE = 0.08 // m
 const NEAR_MISS = 0.45 // stand-in: a miss knocks one pin within MISS_GATE
+const STANDIN_DRAWS = 200 // k本狙い stand-in: simulated throws per group
 
-const DIMS = { success: 5, failTarget: 4, failPin: 10, spread: 5 }
-export const MODEL_KINDS = Object.keys(DIMS)
+// inputs per class, and the classes of each kind (3 = success / zero / other)
+const FEATS = { single: 5, multi: 6, failTarget: 4, failPin: 10, spread: 5 }
+const CLASSES = { single: 3, multi: 3 }
+const dimOf = (kind) => FEATS[kind] * ((CLASSES[kind] ?? 2) - 1)
+export const MODEL_KINDS = Object.keys(FEATS)
+export const SUCCESS = 0
+export const ZERO = 1
+export const OTHER = 2
 
 const EPS = 0.002
+const sat = (v) => v / (1 + v) // 0 → 0, 1 → 0.5, many → 1
 const clampP = (p) => Math.min(1 - EPS, Math.max(EPS, p))
 export const logit = (p) => {
   const q = clampP(p)
@@ -48,13 +68,14 @@ export const sigmoid = (z) => 1 / (1 + Math.exp(-z))
 
 // ---------- one model ----------
 export function newModel(kind, scope, type) {
-  const dim = DIMS[kind]
+  const dim = dimOf(kind)
   return {
     kind,
     scope, // '*' = everyone, otherwise the player's name
     type,
-    dim,
-    lambda: LAMBDA,
+    dim, // number of weights
+    feats: FEATS[kind], // inputs per class
+    lambda: CLASSES[kind] ? LAMBDA3 : LAMBDA,
     gamma: scope === '*' || kind === 'spread' ? 1 : Math.pow(0.5, 1 / HALF_LIFE),
     w: new Float64Array(dim),
     D: new Float64Array(dim * dim),
@@ -68,6 +89,60 @@ export function predict(model, start, x) {
   let z = logit(start)
   for (let i = 0; i < model.dim; i++) z += model.w[i] * x[i]
   return sigmoid(z)
+}
+
+/** The start of a 3-class model as probabilities (each at least EPS, summing to 1). */
+function normStart(starts) {
+  const a = starts.map(clampP)
+  const t = a[0] + a[1] + a[2]
+  return a.map((v) => v / t)
+}
+
+/** [P(success), P(zero), P(other)] — the start, corrected by the model (null = the start). */
+export function predict3(model, starts, x) {
+  const st = normStart(starts)
+  let zA = Math.log(st[SUCCESS] / st[OTHER])
+  let zZ = Math.log(st[ZERO] / st[OTHER])
+  if (model) {
+    const f = model.feats
+    for (let i = 0; i < f; i++) {
+      zA += model.w[i] * x[i]
+      zZ += model.w[f + i] * x[i]
+    }
+  }
+  const m = Math.max(zA, zZ, 0)
+  const eA = Math.exp(zA - m)
+  const eZ = Math.exp(zZ - m)
+  const eO = Math.exp(-m)
+  const t = eA + eZ + eO
+  return [eA / t, eZ / t, eO / t]
+}
+
+/** Learn one 3-class sample (cls = SUCCESS, ZERO or OTHER). Returns the prediction before learning. */
+export function learn3(model, starts, x, cls) {
+  const p = predict3(model, starts, x)
+  const f = model.feats
+  const n = model.dim
+  const pa = p[SUCCESS]
+  const pz = p[ZERO]
+  const h = [
+    [pa * (1 - pa), -pa * pz],
+    [-pa * pz, pz * (1 - pz)],
+  ]
+  for (let a = 0; a < 2; a++)
+    for (let b = 0; b < 2; b++)
+      for (let i = 0; i < f; i++) for (let j = 0; j < f; j++) model.D[(a * f + i) * n + b * f + j] += h[a][b] * x[i] * x[j]
+  const g = new Float64Array(n)
+  const ya = cls === SUCCESS ? 1 : 0
+  const yz = cls === ZERO ? 1 : 0
+  for (let i = 0; i < f; i++) {
+    g[i] = (ya - pa) * x[i]
+    g[f + i] = (yz - pz) * x[i]
+  }
+  const delta = solve(model, g)
+  for (let i = 0; i < n; i++) model.w[i] += delta[i]
+  model.n += 1
+  return p
 }
 
 /** Forget a little of the past (person models), once per throw. */
@@ -212,6 +287,8 @@ export function targetContext(field, n) {
     }
   }
   const d = Math.hypot(t.x, t.y)
+  // stand-in: a stick that misses the target knocks a pin within MISS_GATE
+  const missHit = nearCount ? 1 - Math.pow(1 - NEAR_MISS / nearCount, nearCount) : 0
   return {
     n,
     d,
@@ -219,17 +296,160 @@ export function targetContext(field, n) {
     uy,
     around,
     nearCount,
+    missHit,
     collateral: 1 - keep,
-    successX: [1, (d - 4) / 2, sumNear, sumAhead, sumSide],
-    failTargetX: [1, (d - 4) / 2, sumNear, sumAhead],
+    // inputs kept about 0–2 (sat squashes "how many pins close by"), so one throw
+    // moves a model a little, not to an extreme
+    successX: [1, (d - 4) / 4, sat(sumNear), sat(sumAhead), sat(sumSide)],
+    failTargetX: [1, (d - 4) / 4, sat(sumNear), sat(sumAhead)],
   }
 }
 
-/** Starting values (the stand-in) for a 一品狙い at a target, given the player's reach. */
+/**
+ * Starting values (the stand-in) for a 1本狙い at a target, given the player's
+ * reach r, the collateral c (others fall when the target falls) and the chance
+ * m that a stick missing the target knocks a pin near it:
+ *   success r(1−c)   zero (1−r)(1−m)   other r·c + (1−r)·m
+ *   failTarget = P(the target fell | other) = r·c / other
+ */
 export function startValues(ctx, reach) {
-  const clean = reach * (1 - ctx.collateral)
-  const failTarget = clean < 1 ? (reach * ctx.collateral) / (1 - clean) : 0
-  return { success: clean, failTarget }
+  const r = reach
+  const c = ctx.collateral
+  const m = ctx.missHit ?? 0
+  const other = r * c + (1 - r) * m
+  return {
+    single: [r * (1 - c), (1 - r) * (1 - m), other],
+    failTarget: other > 0 ? (r * c) / other : 0.5,
+  }
+}
+
+// ---------- k本狙い: the aimed group ----------
+/**
+ * The aimed group in a field: the pins (sorted), k, the front pin (nearest the
+ * thrower — the one the stick meets first), the distance to the middle and the
+ * inputs [1, distance, k, tightness, width across the throw, other pins close] (each about 0–2).
+ */
+export function groupContext(field, pins) {
+  const G = []
+  for (const n of pins) {
+    const p = field.find((q) => q.n === n)
+    if (p) G.push(p)
+  }
+  if (G.length < 2) return null
+  let front = G[0]
+  let cx = 0
+  let cy = 0
+  for (const p of G) {
+    if (Math.hypot(p.x, p.y) < Math.hypot(front.x, front.y)) front = p
+    cx += p.x / G.length
+    cy += p.y / G.length
+  }
+  const [ux, uy] = direction(cx, cy)
+  const gapOf = (a, b) => Math.max(0, Math.hypot(a.x - b.x, a.y - b.y) - PIN_SPACING)
+  let tight = 0
+  let across = 0
+  for (const p of G) {
+    let g = Infinity
+    for (const q of G) if (q !== p) g = Math.min(g, gapOf(p, q))
+    tight += g / G.length
+    const lat = (p.x - cx) * uy - (p.y - cy) * ux
+    across += (lat * lat) / G.length
+  }
+  across = Math.sqrt(across)
+  let extra = 0
+  const inG = new Set(G.map((p) => p.n))
+  for (const p of field) {
+    if (inG.has(p.n)) continue
+    let g = Infinity
+    for (const q of G) g = Math.min(g, gapOf(p, q))
+    if (g <= GATE) extra += Math.exp(-g / NEAR_SCALE)
+  }
+  const d = Math.hypot(cx, cy)
+  return {
+    pins: G.map((p) => p.n).sort((a, b) => a - b),
+    k: G.length,
+    front: front.n,
+    dFront: Math.hypot(front.x, front.y),
+    d,
+    x: [1, (d - 4) / 4, (G.length - 2) / 2, Math.min(tight / 0.15, 1.5), Math.min(across / 0.15, 1.5), sat(extra)],
+  }
+}
+
+function rngOf(seed) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/**
+ * Pins fall from `queue` onward: each fallen pin tips toward the throw and
+ * knocks a standing pin near it with probability `chance(rel)`.
+ * xs / ys indexed by pin number; `down` = Set of fallen pins (grows).
+ */
+export function chainFall(xs, ys, down, queue, chance, rng) {
+  const FAR = GATE + PIN_SPACING
+  while (queue.length) {
+    const i = queue.shift()
+    const [ux, uy] = direction(xs[i], ys[i])
+    for (let j = 1; j <= 12; j++) {
+      if (down.has(j) || xs[j] === undefined) continue
+      const dx = xs[j] - xs[i]
+      const dy = ys[j] - ys[i]
+      if (dx > FAR || dx < -FAR || dy > FAR || dy < -FAR) continue
+      const rel = relation(dx, dy, ux, uy)
+      if (rel.gap > GATE) continue
+      if (rng() < chance(rel)) {
+        down.add(j)
+        queue.push(j)
+      }
+    }
+  }
+}
+
+/**
+ * Stand-in for a k本狙い, by simulation with the physics values: when the stick
+ * reaches the front pin it falls and the fall spreads (spreadPrior); when it
+ * misses, a pin near the front pin may be hit (near miss) and spread from there.
+ * Returns the three outcomes (success / zero / other) for each case:
+ * { hit: [..], miss: [..] } — the start for a thrower with reach r is
+ * r·hit + (1 − r)·miss (mixStart). Deterministic for a field and group.
+ */
+export function groupOutcomes(field, g, draws = STANDIN_DRAWS) {
+  const xs = []
+  const ys = []
+  let seed = 0x811c9dc5
+  for (const p of field) {
+    xs[p.n] = p.x
+    ys[p.n] = p.y
+    seed = Math.imul(seed ^ Math.round(p.x * 100 + p.y * 1000 + p.n), 16777619)
+  }
+  for (const n of g.pins) seed = Math.imul(seed ^ n, 16777619)
+  const rng = rngOf(seed)
+  const ctx = targetContext(field, g.front)
+  const hit = [0, 0, 0]
+  const miss = [0, 0, 0]
+  const prior = (rel) => rel.prior
+  const cls = (count) => (count === g.k ? SUCCESS : count === 0 ? ZERO : OTHER)
+  for (let i = 0; i < draws; i++) {
+    const down = new Set([g.front])
+    chainFall(xs, ys, down, [g.front], prior, rng)
+    hit[cls(down.size)] += 1
+    const md = new Set()
+    for (const item of ctx.around) if (rng() < failPinStart(item, ctx, false)) md.add(item.n)
+    chainFall(xs, ys, md, [...md], prior, rng)
+    miss[cls(md.size)] += 1
+  }
+  return { hit: hit.map((v) => v / draws), miss: miss.map((v) => v / draws) }
+}
+
+/** The stand-in for a thrower who reaches the front pin with probability r. */
+export function mixStart(out, r) {
+  return [0, 1, 2].map((i) => r * out.hit[i] + (1 - r) * out.miss[i])
 }
 
 /** Stand-in for "this pin fell" in a failed 一品狙い: collateral if the target fell, a near miss if not. */
@@ -241,18 +461,23 @@ export function failPinStart(item, ctx, targetFell) {
 // ---------- which model a player uses ----------
 const key = (scope, kind, type) => `${scope}|${kind}|${type}`
 
-/** The models a player uses: their own once they have 20 一品狙い of a type, otherwise everyone's. */
+// the throws that count toward a person's own model: 1本狙い for the 1本狙い
+// models, k本狙い for the k本狙い model
+const family = (kind) => (kind === 'multi' ? 'multi' : 'single')
+
+/** The models a player uses: their own once they have 20 throws of that aim kind and type, otherwise everyone's. */
 export function modelsFor(set, name) {
   const get = (kind, type) => {
     if (!set) return null
     if (name && kind !== 'spread') {
-      const own = set.models.get(key(name, 'success', type))
+      const own = set.models.get(key(name, family(kind), type))
       if (own && own.throws >= SWITCH_AT) return set.models.get(key(name, kind, type)) ?? null
     }
     return set.models.get(key('*', kind, type)) ?? null
   }
   return {
-    success: (type) => get('success', type),
+    single: (type) => get('single', type),
+    multi: (type) => get('multi', type),
     failTarget: (type) => get('failTarget', type),
     failPin: (type) => get('failPin', type),
     spread: (type) => get('spread', type),
@@ -293,6 +518,20 @@ function score(set, kind, type, pModel, pStart, y) {
   addBin(e.binsStart, pStart, y)
 }
 
+// a 3-class sample: learn it in the player's model and everyone's, and score
+// success and zero (each against the rest) with what was used before learning
+function teach3(set, name, kind, type, starts, x, cls) {
+  const all = ensure(set, '*', kind, type)
+  const own = name ? ensure(set, name, kind, type) : null
+  const used = modelsFor(set, name)[kind](type) ?? all
+  const pm = predict3(used, starts, x)
+  const ps = normStart(starts)
+  score(set, kind + 'A', type, pm[SUCCESS], ps[SUCCESS], cls === SUCCESS ? 1 : 0)
+  score(set, kind + 'Z', type, pm[ZERO], ps[ZERO], cls === ZERO ? 1 : 0)
+  learn3(all, starts, x, cls)
+  if (own) learn3(own, starts, x, cls)
+}
+
 // learn one sample in the player's model and everyone's; score what was used before learning
 function teach(set, name, kind, type, start, x, y) {
   const all = ensure(set, '*', kind, type)
@@ -305,7 +544,7 @@ function teach(set, name, kind, type, start, x, y) {
 
 /**
  * Learn one throw record of player `name`. `reachOf(type, d)` is that player's
- * reach (from their skill table) — the start of the 一品狙い models.
+ * reach (from their skill table) — the start of the aimed-throw models.
  */
 export function learnRecord(set, name, record, reachOf) {
   const field = record.fieldBefore
@@ -313,34 +552,44 @@ export function learnRecord(set, name, record, reachOf) {
   const type = record.throwTypeName
   if (!type || type === GASHA || record.aimKind === 'break') return false
   const fallen = new Set(record.fallen)
+  const aimed = record.aim?.pins ?? []
+  let seed = null // the pin the stick met first: a source of the spread but not a sample
 
-  if (record.aimKind === 'single' && record.aim?.pins?.length === 1) {
-    const t = record.aim.pins[0]
+  if (record.aimKind === 'single' && aimed.length === 1) {
+    const t = aimed[0]
     const ctx = targetContext(field, t)
     if (!ctx) return false
-    for (const kind of ['success', 'failTarget', 'failPin']) {
-      decay(ensure(set, name, kind, type))
-    }
-    ensure(set, name, 'success', type).throws += 1
-    ensure(set, '*', 'success', type).throws += 1
+    seed = t
+    for (const kind of ['single', 'failTarget', 'failPin']) decay(ensure(set, name, kind, type))
+    ensure(set, name, 'single', type).throws += 1
+    ensure(set, '*', 'single', type).throws += 1
     const start = startValues(ctx, reachOf(type, ctx.d))
-    const success = !!record.isSuccessful
-    teach(set, name, 'success', type, start.success, ctx.successX, success ? 1 : 0)
-    if (!success) {
+    const cls = fallen.size === 1 && fallen.has(t) ? SUCCESS : fallen.size === 0 ? ZERO : OTHER
+    teach3(set, name, 'single', type, start.single, ctx.successX, cls)
+    if (cls === OTHER) {
       const targetFell = fallen.has(t)
       teach(set, name, 'failTarget', type, start.failTarget, ctx.failTargetX, targetFell ? 1 : 0)
       for (const item of ctx.around) {
         teach(set, name, 'failPin', type, failPinStart(item, ctx, targetFell), failPinInputs(item.rel, targetFell), fallen.has(item.n) ? 1 : 0)
       }
     }
+  } else if (record.aimKind === 'multi' && aimed.length >= 2) {
+    const g = groupContext(field, aimed)
+    if (!g) return false
+    seed = g.front
+    decay(ensure(set, name, 'multi', type))
+    ensure(set, name, 'multi', type).throws += 1
+    ensure(set, '*', 'multi', type).throws += 1
+    const start = mixStart(groupOutcomes(field, g), reachOf(type, g.dFront))
+    const cls = fallen.size === g.k ? SUCCESS : fallen.size === 0 ? ZERO : OTHER
+    teach3(set, name, 'multi', type, start, g.x, cls)
   }
 
   // how the fall spreads: every pin near a fallen pin either fell or not, and it
   // stays up only if none of the fallen pins around it knocked it over
   // (noisy-OR, so a pin with three fallen neighbours is not counted three times).
-  // The aimed pin was hit by the stick, so it is a source but not a sample.
+  // The pin the stick met first is a source but not a sample.
   if (fallen.size >= 1) {
-    const seed = record.aimKind === 'single' ? record.aim?.pins?.[0] : null
     const spreadModel = ensure(set, '*', 'spread', type)
     for (const pj of field) {
       if (pj.n === seed) continue
@@ -443,16 +692,18 @@ export function parseModelsCsv(text) {
   const set = { models: new Map(), until: null }
   for (const line of rows.slice(1)) {
     const [kind, scope, type, dim, samples, throws, lambda, gamma, weights, precision, until] = splitCsvLine(line)
-    if (!DIMS[kind] || Number(dim) !== DIMS[kind]) continue
+    if (!FEATS[kind] || Number(dim) !== dimOf(kind)) continue // another kind of model (or an older file)
+    const n = dimOf(kind)
     const w = weights.split(' ').map(Number)
     const D = precision.split(' ').map(Number)
-    if (w.length !== DIMS[kind] || D.length !== DIMS[kind] ** 2 || [...w, ...D].some((v) => !Number.isFinite(v))) continue
+    if (w.length !== n || D.length !== n * n || [...w, ...D].some((v) => !Number.isFinite(v))) continue
     set.models.set(key(scope, kind, type), {
       kind,
       scope,
       type,
-      dim: DIMS[kind],
-      lambda: Number(lambda) || LAMBDA,
+      dim: n,
+      feats: FEATS[kind],
+      lambda: Number(lambda) || (CLASSES[kind] ? LAMBDA3 : LAMBDA),
       gamma: Number(gamma) || 1,
       w: Float64Array.from(w),
       D: Float64Array.from(D),
@@ -464,14 +715,18 @@ export function parseModelsCsv(text) {
   return set.models.size ? set : null
 }
 
-/** Who uses their own model for a type: [{ name, throws, own }] (everyone with 一品狙い of it). */
+/**
+ * Who uses their own models for a type: [{ name, single, multi }] with the
+ * throws of each aim kind (own model from SWITCH_AT on).
+ */
 export function playersOf(set, type) {
-  const out = []
+  const by = new Map()
   for (const m of set.models.values()) {
-    if (m.kind !== 'success' || m.type !== type || m.scope === '*') continue
-    out.push({ name: m.scope, throws: m.throws, own: m.throws >= SWITCH_AT })
+    if ((m.kind !== 'single' && m.kind !== 'multi') || m.type !== type || m.scope === '*') continue
+    if (!by.has(m.scope)) by.set(m.scope, { name: m.scope, single: 0, multi: 0 })
+    by.get(m.scope)[m.kind] = m.throws
   }
-  return out.sort((a, b) => b.throws - a.throws)
+  return [...by.values()].sort((a, b) => b.single + b.multi - (a.single + a.multi))
 }
 
 /** Model scorecard: per kind and throw type, learned model vs stand-in (scored before learning each sample). */

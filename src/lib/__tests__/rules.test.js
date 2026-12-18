@@ -22,6 +22,15 @@ describe('success of a throw', () => {
     expect(ok([3, 4, 10], [3, 4], 'ガシャ')).toBe(true)
     expect(ok([3, 4, 10], [], 'ガシャ')).toBe(false)
   })
+  it('k本狙い: a success when exactly k pins fell (any k pins: k points)', () => {
+    const multi = (aimPins, fallen) => coordSuccess({ aimPins, fallen, score: fallen.length, throwTypeName: '横投げ', aimKind: 'multi' })
+    expect(multi([2, 3, 5], [2, 3, 5])).toBe(true)
+    expect(multi([2, 3, 5], [2, 3, 11])).toBe(true)
+    expect(multi([2, 3, 5], [2, 3])).toBe(false)
+    expect(multi([2, 3, 5], [2, 3, 5, 6])).toBe(false)
+    expect(multi([2, 3, 5], [])).toBe(false)
+    expect(multi([], [2, 3])).toBe(false) // older 複数ピン records: no aim, no success
+  })
 })
 
 describe('低弾道飛ばし lane (28 cm wide, 20 m long, stick centre released at x = -6…+47 cm)', () => {
