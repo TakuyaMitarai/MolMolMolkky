@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDataStore } from '../stores/dataStore'
 import { createThrowRecord } from '../lib/models.js'
+import { defaultTypeName } from '../lib/throwTypes.js'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import DistancePicker from '../components/DistancePicker.vue'
@@ -11,7 +12,7 @@ const router = useRouter()
 const store = useDataStore()
 
 const selectedUserId = ref(store.users[0]?.id ?? null)
-const throwTypeName = ref(store.throwTypes[0]?.name ?? '横投げ')
+const throwTypeName = ref(defaultTypeName(store.throwTypes))
 const distance = ref(4)
 const score = ref(1)
 const isSuccessful = ref(true)

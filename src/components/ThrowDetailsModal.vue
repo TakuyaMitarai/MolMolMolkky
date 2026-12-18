@@ -2,6 +2,7 @@
 import { ref, computed, watch } from 'vue'
 import BottomSheet from './BottomSheet.vue'
 import DistancePicker from './DistancePicker.vue'
+import { defaultTypeName } from '../lib/throwTypes.js'
 
 const props = defineProps({
   score: { type: Number, required: true },
@@ -9,7 +10,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['confirm', 'skip', 'close'])
 
-const throwTypeName = ref(props.throwTypes[0]?.name ?? '横投げ')
+const throwTypeName = ref(defaultTypeName(props.throwTypes))
 const distance = ref(4)
 const isSuccessful = ref(props.score !== 0)
 const notes = ref('')

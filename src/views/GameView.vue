@@ -25,6 +25,7 @@ import FieldMap from '../components/FieldMap.vue'
 import { initialField, cloneField, coordRecordFields, isOpeningThrow, fitView } from '../lib/field.js'
 import { recommend } from '../lib/strategy.js'
 import { skillsForGame } from '../lib/skill.js'
+import { defaultTypeName } from '../lib/throwTypes.js'
 
 const router = useRouter()
 const store = useDataStore()
@@ -306,13 +307,8 @@ function toggleAllPins() {
   demoSelected.value = demoSelected.value.length === 12 ? [] : [...ALL_PINS]
 }
 const demoRecording = computed(() => !!(showDetails.value && currentPlayer.value?.user))
-// the throw type a player last recorded (the first choice in the sheet)
-const demoDefaultType = computed(() => {
-  const user = currentPlayer.value?.user
-  const u = user ? store.users.find((x) => x.id === user.id) : null
-  const last = u?.throwRecords.filter((r) => r.throwTypeName !== 'ガシャ').at(-1)
-  return last?.throwTypeName ?? store.throwTypes.find((t) => t.name !== 'ガシャ')?.name ?? '横投げ'
-})
+// the sheet always starts on 横投げ (not the type chosen last time)
+const demoDefaultType = computed(() => defaultTypeName(store.throwTypes))
 function decideDemo() {
   if (!demoSelected.value.length) return
   mappingMode.value = 'throw'

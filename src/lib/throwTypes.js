@@ -16,6 +16,13 @@ export function normalizeTypeName(name) {
 
 export const isFly = (name) => name === LOW_FLY || name === HIGH_FLY
 
+export const SIDE_THROW = '横投げ'
+/** The throw type every picker starts on: always 横投げ (never the last one chosen). */
+export function defaultTypeName(types) {
+  if (types?.some((t) => t.name === SIDE_THROW)) return SIDE_THROW
+  return types?.find((t) => t.name !== GASHA)?.name ?? SIDE_THROW
+}
+
 // What a throw aimed at (demo records with coordinates; older records have none):
 //   single  一品狙い — one pin; success = that pin and nothing else fell
 //   multi   複数ピン — knock several mid-game; no aim and no success, only what fell
