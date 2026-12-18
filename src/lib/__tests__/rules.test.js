@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { coordSuccess, laneBlockers, lowFlyRelease, canLowFly, initialField, clampToField } from '../field.js'
 import { normalizeRecord, ensureThrowTypes, migrateGame, migrateAll } from '../migrate.js'
-import { parseCsv } from '../csv.js'
+import { parseCsv, serializeCsv } from '../csv.js'
 import { createThrowType, createTeam, createPlayer, createGameRecord, createTurnRecord } from '../models.js'
 import { LOW_FLY, HIGH_FLY } from '../throwTypes.js'
 
@@ -108,6 +108,25 @@ describe('older data', () => {
     expect(migrateAll({ users: [{ throwRecords: [rec] }], currentGame: game, gameHistory: [] })).toBe(true)
     expect(turn.details).toMatchObject({ throwTypeName: LOW_FLY, isSuccessful: false })
     expect(migrateGame(game, new Map([['r1', rec]]))).toBe(false)
+  })
+
+  it('leaves later hand edits alone once the data is up to date', () => {
+    const rec = { id: 'r2', throwTypeName: '横投げ', score: 2, isSuccessful: true, distanceSource: 'coord', aim: { pins: [5], x: 0, y: 4 }, fallen: [5, 6] }
+    expect(migrateAll({ users: [{ throwRecords: [rec] }] }, 2)).toBe(false)
+    expect(rec.isSuccessful).toBe(true)
+  })
+
+  it('copies the field before a throw onto its record, and keeps it through CSV', () => {
+    const team = createTeam('A', [createPlayer('a')])
+    const turn = createTurnRecord({ playerName: 'a', playerIndex: 0, score: 7 })
+    turn.throwRecordId = 'r3'
+    turn.fieldBefore = initialField()
+    team.turnHistory.push(turn)
+    const rec = { id: 'r3', date: '2026-12-18T00:00:00.000Z', throwTypeName: '横投げ', distance: 4, score: 7, isSuccessful: true, notes: null }
+    expect(migrateAll({ users: [{ throwRecords: [rec] }], currentGame: createGameRecord([team]) }, 2)).toBe(true)
+    expect(rec.fieldBefore).toHaveLength(12)
+    const back = parseCsv(serializeCsv([{ name: '山田', registrationDate: '2026-01-01T00:00:00.000Z', throwRecords: [rec] }]))
+    expect(back[0].throwRecords[0].fieldBefore).toEqual(initialField())
   })
 
   it('reads 飛ばし in an older CSV as 低弾道飛ばし', () => {

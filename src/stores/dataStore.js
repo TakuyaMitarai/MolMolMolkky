@@ -4,7 +4,8 @@
 
 import { defineStore } from 'pinia'
 import { createUser, createGameRecord, defaultThrowTypes, createThrowType } from '../lib/models.js'
-import { migrateAll, ensureThrowTypes } from '../lib/migrate.js'
+import { migrateAll, ensureThrowTypes, SCHEMA } from '../lib/migrate.js'
+import { coordSuccess } from '../lib/field.js'
 import { getRecommendations } from '../lib/recommendations.js'
 import { resetWithSameTeams } from '../lib/gameEngine.js'
 import { serializeCsv, parseCsv, mergeUsers } from '../lib/csv.js'
@@ -37,9 +38,11 @@ export const useDataStore = defineStore('data', {
         this.throwTypes =
           saved.throwTypes && saved.throwTypes.length ? saved.throwTypes : defaultThrowTypes()
         this.demoMode = !!saved.demoMode
-        // older data: 飛ばし → 低弾道飛ばし, coordinate records re-checked for success
-        const changed = migrateAll(this)
-        if (this.ensureDefaults() || changed) this.persist()
+        // older data (once): 飛ばし → 低弾道飛ばし, coordinate records re-checked
+        // for success; always: the field before a throw copied onto its record
+        const from = saved.schema ?? 1
+        const changed = migrateAll(this, from)
+        if (this.ensureDefaults(from) || changed || from < SCHEMA) this.persist()
       }
       this.loaded = true
     },
@@ -50,6 +53,7 @@ export const useDataStore = defineStore('data', {
         gameHistory: this.gameHistory,
         throwTypes: this.throwTypes,
         demoMode: this.demoMode,
+        schema: SCHEMA,
       })
     },
     setDemoMode(on) {
@@ -116,6 +120,17 @@ export const useDataStore = defineStore('data', {
       } else {
         rec.isSuccessful = score !== 0
       }
+      // with coordinates, success follows the rule: only the aimed pin fell
+      if (rec.distanceSource === 'coord' && Array.isArray(rec.fallen)) {
+        rec.isSuccessful = coordSuccess({
+          aimPins: rec.aim?.pins ?? [],
+          fallen: score === 0 ? [] : rec.fallen,
+          score,
+          throwTypeName: rec.throwTypeName,
+          aimKind: rec.aimKind,
+        })
+        if (details) details.isSuccessful = rec.isSuccessful
+      }
       this.persist()
     },
 
@@ -172,8 +187,8 @@ export const useDataStore = defineStore('data', {
     },
     // Ensure default throw types exist for users with older saved data
     // (飛ばし becomes 低弾道飛ばし, 高弾道飛ばし is added). Returns true on change.
-    ensureDefaults() {
-      const { list, changed } = ensureThrowTypes(this.throwTypes)
+    ensureDefaults(fromSchema = SCHEMA) {
+      const { list, changed } = ensureThrowTypes(this.throwTypes, { renameLegacy: fromSchema < 2 })
       if (changed) this.throwTypes = list
       return changed
     },

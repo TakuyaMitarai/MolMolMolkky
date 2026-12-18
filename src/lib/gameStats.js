@@ -8,6 +8,8 @@
 // the turns of their last game. Anything still unmatched (practice records
 // from the 投擲記録 screen, or older games) goes into one "other" group.
 
+import { isRated } from './throwTypes.js'
+
 export const GASHA = 'ガシャ'
 
 function pct(success, total) {
@@ -49,10 +51,12 @@ export function summarizeRecords(records, typeOrder = []) {
         const pins = rs.reduce((sum, r) => sum + (Number(r.score) || 0), 0)
         return { name, isGasha: true, total, avgPins: Math.round((pins / total) * 10) / 10, records: rs }
       }
-      const success = rs.filter((r) => r.isSuccessful).length
-      return { name, isGasha: false, total, success, rate: pct(success, total), records: rs }
+      // 複数ピン throws are counted but have no success
+      const ratedRs = rs.filter(isRated)
+      const success = ratedRs.filter((r) => r.isSuccessful).length
+      return { name, isGasha: false, total, success, rate: pct(success, ratedRs.length), records: rs }
     })
-  const rated = records.filter((r) => r.throwTypeName !== GASHA)
+  const rated = records.filter(isRated)
   const success = rated.filter((r) => r.isSuccessful).length
   return {
     total: records.length,

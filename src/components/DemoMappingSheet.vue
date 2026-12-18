@@ -4,11 +4,13 @@
 //
 //   1 pin      投げ方 → place that pin (aim = that pin, success). 「狙いは別のピン」
 //              picks the pin that was really aimed at → a failure
-//   2+ pins    ガシャ / 一品狙い / 記録しない → (一品狙い: the aimed pin and 投げ方,
-//              always a failure: more than one pin fell)
+//   2+ pins    複数ピン / 一品狙い / 記録しない
+//              複数ピン: no aim (and no success), only 投げ方
+//              一品狙い: the aimed pin and 投げ方 — a failure: more than one pin fell
 //              → place the picked pins (each can be dragged straight away)
 //   失投       the aimed pin and 投げ方 only — positions are not asked
-//   first throw of a game: always ガシャ, nothing asked but the positions
+//   first throw of a game: ガシャ (the word is only used for this throw),
+//              nothing asked but the positions
 //   adjust     correct the map: every pin can be dragged
 // The map slides 15 m ahead and 15 m to each side (FIELD_LIMIT), the same scale.
 //
@@ -30,7 +32,7 @@ import {
   FIELD_LIMIT,
 } from '../lib/field.js'
 import { aimLabel } from '../lib/strategy.js'
-import { GASHA } from '../lib/throwTypes.js'
+import { GASHA, AIM_SINGLE, AIM_MULTI, AIM_BREAK } from '../lib/throwTypes.js'
 const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
 const props = defineProps({
@@ -50,7 +52,7 @@ const multi = count >= 2
 const score = props.mode === 'miss' ? 0 : count === 1 ? props.selected[0] : count
 const recordable = props.recording && props.mode !== 'adjust'
 
-const kind = ref(props.opening ? 'gasha' : multi ? null : 'single') // 'single' | 'gasha' | 'aim' | 'none'
+const kind = ref(props.opening ? 'gasha' : multi ? null : 'single') // 'single' | 'gasha' (opening) | 'multi' | 'aim' | 'none'
 const type = ref(props.opening ? GASHA : props.defaultType === GASHA ? '横投げ' : props.defaultType)
 const aimPin = ref(null) // for 一品狙い and 失投
 const otherAim = ref(null) // 1 pin: the pin really aimed at, when it was not the one that fell
@@ -79,8 +81,8 @@ const aimPins = computed(() => {
   if (props.mode === 'miss') return aimPin.value ? [aimPin.value] : []
   if (kind.value === 'single') return otherAim.value && type.value !== GASHA ? [otherAim.value] : [props.selected[0]]
   if (kind.value === 'aim') return aimPin.value ? [aimPin.value] : []
-  if (kind.value === 'gasha') return props.opening ? ALL : [...props.selected]
-  return []
+  if (kind.value === 'gasha') return ALL // the opening: the whole rack
+  return [] // 複数ピン: no aim
 })
 const willRecord = computed(() => recordable && kind.value !== 'none')
 const aimDistance = computed(() => (aimPins.value.length ? throwDistance(aimTarget(props.field, aimPins.value)) : null))
@@ -106,6 +108,7 @@ function chooseKind(k) {
   else if (type.value === GASHA) type.value = props.defaultType === GASHA ? '横投げ' : props.defaultType
   step.value = k === 'aim' ? 'aim' : 'place'
 }
+const aimKind = computed(() => (kind.value === 'gasha' ? AIM_BREAK : kind.value === 'multi' ? AIM_MULTI : AIM_SINGLE))
 function back() {
   if (step.value === 'place' && kind.value === 'aim') step.value = 'aim'
   else step.value = 'kind'
@@ -132,6 +135,7 @@ function confirm(record) {
     field: props.mode === 'miss' ? cloneField(props.field) : pins.value,
     fallen: fallen.value,
     aimPins: aimPins.value,
+    aimKind: aimKind.value,
     type: type.value,
     record: record && willRecord.value,
   })
@@ -158,9 +162,9 @@ const fmt2 = (v) => v.toFixed(2)
   <BottomSheet :title="title" :sub="sub" close-text="入力をやめる" @close="emit('close')">
     <!-- 2+ pins: how was it thrown -->
     <div v-if="step === 'kind'" class="kinds">
-      <button class="kind" @click="chooseKind('gasha')">
-        <strong>ガシャ</strong>
-        <span>まとめて倒しにいった</span>
+      <button class="kind" @click="chooseKind('multi')">
+        <strong>複数ピン</strong>
+        <span>まとめて倒しにいった。狙いは聞かず、投げ方だけ選びます</span>
       </button>
       <button class="kind" @click="chooseKind('aim')">
         <strong>一品狙い</strong>
@@ -209,11 +213,11 @@ const fmt2 = (v) => v.toFixed(2)
 
     <!-- placing the pins -->
     <template v-if="step === 'place'">
-      <div v-if="kind === 'single' && willRecord && !opening" class="group">
+      <div v-if="(kind === 'single' || kind === 'multi') && willRecord && !opening" class="group">
         <span class="label">投げ方</span>
         <div class="chips" role="radiogroup" aria-label="投げ方">
           <button
-            v-for="t in throwTypes"
+            v-for="t in kind === 'multi' ? nonGashaTypes : throwTypes"
             :key="t.id"
             type="button"
             role="radio"
@@ -224,8 +228,9 @@ const fmt2 = (v) => v.toFixed(2)
             {{ t.name }}
           </button>
         </div>
+        <p v-if="kind === 'multi'" class="verdict">複数ピン（{{ count }}本）。成功・失敗はつけません</p>
       </div>
-      <p v-else-if="willRecord && kind !== 'single'" class="summary">
+      <p v-else-if="willRecord && kind !== 'single' && kind !== 'multi'" class="summary">
         <span class="label">記録</span>
         <b>{{ kind === 'gasha' ? 'ガシャ' : `${aimLabel(aimPins)}狙い・${type}` }}</b>
         <span v-if="aimDistance != null" class="num">{{ aimDistance }} m</span>

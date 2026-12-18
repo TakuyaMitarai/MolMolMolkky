@@ -117,7 +117,7 @@ const demoCandidates = computed(() => {
     const player = team.players[(team.currentPlayerIndex + k) % team.players.length]
     return sk.byPlayer.get(player?.id) ?? sk.average
   }
-  return recommend({ game: g, field: g.field, skillOf })
+  return recommend({ game: g, field: g.field, skillOf, usage: sk.average.usage })
 })
 // whose throw it is: the aim goes back to the best candidate when this changes
 const turnKey = computed(() => {
@@ -301,7 +301,7 @@ function demoMiss() {
     applyDemoThrow(0, { field, fallen: [], aimPins: [], type: '', record: false })
   } else if (opening.value) {
     // a missed break: recorded as ガシャ at the rack, nothing to ask
-    applyDemoThrow(0, { field, fallen: [], aimPins: [...ALL_PINS], type: 'ガシャ', record: true })
+    applyDemoThrow(0, { field, fallen: [], aimPins: [...ALL_PINS], aimKind: 'break', type: 'ガシャ', record: true })
   } else {
     mappingMode.value = 'miss'
     showMapping.value = true
@@ -342,7 +342,8 @@ function applyDemoThrow(score, result) {
 
   demoSelected.value = []
   if (result.record && user && lastTurn) {
-    const aimPins = result.aimPins.length ? result.aimPins : result.fallen
+    const aimKind = result.aimKind ?? 'single'
+    const aimPins = aimKind === 'multi' || result.aimPins.length ? result.aimPins : result.fallen
     const coords = coordRecordFields({
       before,
       after: result.field,
@@ -350,12 +351,14 @@ function applyDemoThrow(score, result) {
       fallen: result.fallen,
       score,
       throwTypeName: result.type,
+      aimKind,
     })
     const record = createThrowRecord({
       throwTypeName: result.type,
       score,
       notes: null,
       ...coords,
+      fieldBefore: cloneField(before),
       ...gameTag,
     })
     lastTurn.throwRecordId = record.id
@@ -485,6 +488,10 @@ function onEditConfirm({ score, details }) {
   // overwrite the linked stats record (score + details) when present
   if (statUpdate) {
     store.applyRecordUpdate(statUpdate.userId, statUpdate.recordId, statUpdate.score, statUpdate.details)
+    // a coordinate record may have overruled the chosen success: keep the turn in step
+    const rec = store.users.find((u) => u.id === statUpdate.userId)?.throwRecords.find((r) => r.id === statUpdate.recordId)
+    const turn = game.value.teams[teamIndex].turnHistory[turnIndex]
+    if (rec && turn?.details) turn.details.isSuccessful = rec.isSuccessful
   }
   // edits modify state in place; they are not undo steps (undo follows game
   // progress and removes the latest throw instead).
@@ -499,7 +506,10 @@ function editModalData() {
   const turn = team.turnHistory[turnIndex]
   const player = team.players[turn.playerIndex]
   const detailed = !!(turn.throwRecordId && player?.user)
+  const user = player?.user ? store.users.find((u) => u.id === player.user.id) : null
+  const rec = detailed ? user?.throwRecords.find((r) => r.id === turn.throwRecordId) : null
   return {
+    coord: rec?.distanceSource === 'coord',
     teamName: teamLabel(team),
     playerName: turn.playerName,
     turnNumber: turnIndex + 1,

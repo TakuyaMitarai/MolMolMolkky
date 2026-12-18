@@ -1,22 +1,39 @@
 // Strategy recommendation for the demo — a simplified version of level L3 in
 // the requirements: for every candidate throw, play the game forward many
-// times (Monte Carlo) and count how often the current team wins.
+// times (Monte Carlo) and count how often the current team wins this game
+// (50 exactly, or last team standing; the running total does not count).
 //
 //   - the candidate is the first throw; after it every thrower (us included)
 //     follows a simple greedy rule
 //   - the look-ahead stops after our own 3rd throw (opponents' turns in between
 //     are played); unfinished games are scored by a heuristic
 //   - all geometry uses ground coordinates with the throwing position at (0, 0)
-//   - a fixed seed per game state keeps the numbers stable between redraws
+//   - every candidate is played with the same random numbers (from a fixed
+//     seed per game state), so differences between candidates are not noise
+//
+// One throw (methodology §16 of the requirements; stand-in values until the
+// learned models exist):
+//   一品狙い at pin n   1 = P(only n falls) + P(the failures)
+//     P(only n falls)  the player's success rate at that distance, moved up for a
+//                      pin with nothing around it and down for a crowded one
+//                      (compared with the average pin of the current field)
+//     failures         n falls and takes others with it (spreading), or n stays
+//                      up: a near miss knocks a pin close by, or nothing falls
+//   複数ピン at pin n   reach n (not a 0) → n falls and the fall spreads
 //
 // Pure functions: no Vue, no store.
 
-import { PIN_SPACING, clusters, centroid, clampToCourt, canLowFly } from './field.js'
+import { clampToCourt, canLowFly, PIN_SPACING } from './field.js'
 import { GASHA, LOW_FLY, HIGH_FLY, isFly } from './throwTypes.js'
+import { throwDirection, spreadPrior, FALL_REACH, FAR, RELEASE_REF } from './physics.js'
 
 const TARGET = 50
 const OWN_THROWS = 3
 const MAX_THROWS = 40
+const NEAR_MISS = 0.45 // stand-in: a failed throw that did not reach the pin hits one close by
+const NEAR_RADIUS = 0.6
+const MIN_TOTAL_FOR_SHARE = 300 // throws recorded before rare types are dropped
+const MIN_TYPE_SHARE = 0.01 // a type under 1 % of all throws is not suggested
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 const pct = (p) => Math.round(p * 100)
@@ -38,11 +55,106 @@ function gauss(rng) {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v)
 }
 
-/** Chance that a neighbour at `gap` metres (edge to edge) falls with the target. */
-export function collateral(gap) {
-  if (gap <= 0.02) return 0.45
-  if (gap >= 0.3) return 0
-  return 0.45 * (1 - (gap - 0.02) / 0.28)
+const logit = (p) => Math.log(p / (1 - p))
+const sigmoid = (z) => 1 / (1 + Math.exp(-z))
+const clampP = (p) => clamp(p, 0.01, 0.99)
+
+/** Chance that pin j falls because pin i fell (stand-in for the spreading model). */
+function spread(s, i, j, ux, uy) {
+  return spreadPrior(s.xs[j] - s.xs[i], s.ys[j] - s.ys[i], ux, uy)
+}
+
+/** Chance that at least one other pin falls when pin n falls. */
+export function collateralAny(s, n) {
+  const { xs, ys } = s
+  const x = xs[n]
+  const y = ys[n]
+  let keep = 1
+  let ux = 0
+  let uy = 0
+  let haveDir = false
+  for (let m = 1; m <= 12; m++) {
+    if (m === n) continue
+    const dx = xs[m] - x
+    const dy = ys[m] - y
+    if (dx > FAR || dx < -FAR || dy > FAR || dy < -FAR) continue // out of reach (most pins)
+    if (!haveDir) {
+      const ex = x - RELEASE_REF.x
+      const len = Math.sqrt(ex * ex + y * y) || 1
+      ux = ex / len
+      uy = y / len
+      haveDir = true
+    }
+    keep *= 1 - spreadPrior(dx, dy, ux, uy)
+  }
+  return 1 - keep
+}
+
+// Per pin, cached on the state until pins move: c[n] = collateral of pin n,
+// k[n] = logit(1 − c[n]) − logit(1 − average c) (how much easier than the
+// field's average pin a clean hit on n is).
+function collateralTable(s) {
+  if (!s.coll) {
+    const c = new Float64Array(13)
+    const k = new Float64Array(13)
+    let sum = 0
+    for (let n = 1; n <= 12; n++) {
+      c[n] = collateralAny(s, n)
+      sum += c[n]
+    }
+    const kbar = logit(clampP(1 - sum / 12))
+    for (let n = 1; n <= 12; n++) k[n] = logit(clampP(1 - c[n])) - kbar
+    s.coll = { c, k }
+  }
+  return s.coll
+}
+
+/** P(only pin n falls) for a 一品狙い — the number the greedy rule and the horizon use. */
+function cleanChance(s, n, type, skill) {
+  const { c, k } = collateralTable(s)
+  const p = skill.hitRate(type, Math.hypot(s.xs[n], s.ys[n]))
+  return Math.min(sigmoid(logit(clampP(p)) + k[n]), 1 - c[n])
+}
+
+/**
+ * A 一品狙い at pin n: { clean, reach, collateral }.
+ *   clean       P(only n falls) — the success rate, adjusted for how crowded n is
+ *   reach       P(n falls at all); reach − clean = n falls with others
+ *   collateral  P(others fall too | n falls)
+ */
+export function singleChances(s, n, type, skill) {
+  const c = collateralTable(s).c[n]
+  const clean = cleanChance(s, n, type, skill)
+  const reach = Math.min(1, clean / Math.max(0.01, 1 - c))
+  return { clean, reach, collateral: c }
+}
+
+function hasNear(s, n) {
+  for (let m = 1; m <= 12; m++) {
+    if (m !== n && Math.hypot(s.xs[m] - s.xs[n], s.ys[m] - s.ys[n]) < NEAR_RADIUS) return true
+  }
+  return false
+}
+
+/** P(nothing falls) for a 一品狙い at n (the near-miss stand-in). */
+function zeroChance(s, n, reach) {
+  return (1 - reach) * (hasNear(s, n) ? 1 - NEAR_MISS : 1)
+}
+
+// Let the fall spread from the pins in `queue` (each pin falls toward the throw).
+function spreadFall(s, fallen, queue, ux, uy, rng) {
+  const down = new Set(fallen)
+  while (queue.length) {
+    const i = queue.shift()
+    for (let j = 1; j <= 12; j++) {
+      if (down.has(j)) continue
+      if (rng() < spread(s, i, j, ux, uy)) {
+        down.add(j)
+        fallen.push(j)
+        queue.push(j)
+      }
+    }
+  }
 }
 
 // ----- simulation state -----
@@ -69,6 +181,7 @@ function cloneState(s) {
     scores: s.scores.slice(),
     misses: s.misses.slice(),
     out: s.out.slice(),
+    coll: s.coll, // shared until pins move (never changed in place)
   }
 }
 
@@ -92,44 +205,51 @@ function nextTeam(s, t) {
 export function throwOnce(s, t, action, skill, rng) {
   const { xs, ys } = s
   const fallen = []
-  let tx
-  let ty
+  const n = action.pins[0]
+  const tx = xs[n]
+  const ty = ys[n]
+  const { ux, uy } = throwDirection(tx, ty)
+  const { clean, reach } = singleChances(s, n, action.type, skill)
 
-  if (action.kind === 'single') {
-    const n = action.pins[0]
-    tx = xs[n]
-    ty = ys[n]
-    const p = skill.hitRate(action.type, Math.hypot(tx, ty))
-    if (rng() < p) {
+  if (action.kind === 'multi') {
+    // aim to knock several: reach n (anything but a 0), then the fall spreads
+    if (rng() >= zeroChance(s, n, reach)) {
       fallen.push(n)
-      for (let m = 1; m <= 12; m++) {
-        if (m === n) continue
-        const gap = Math.hypot(xs[m] - tx, ys[m] - ty) - PIN_SPACING
-        if (gap < 0.3 && rng() < collateral(gap)) fallen.push(m)
-      }
-    } else if (rng() > 0.55) {
-      // a near miss can still knock over one pin close to the target
-      const near = []
-      for (let m = 1; m <= 12; m++) {
-        if (m !== n && Math.hypot(xs[m] - tx, ys[m] - ty) < 0.6) near.push(m)
-      }
-      if (near.length) fallen.push(near[Math.floor(rng() * near.length)])
+      spreadFall(s, fallen, [n], ux, uy, rng)
     }
   } else {
-    // group throw (ガシャ): about gashaMean pins, nearest the centre first
-    const pts = action.pins.map((n) => ({ n, x: xs[n], y: ys[n] }))
-    const c = centroid(pts)
-    tx = c.x
-    ty = c.y
-    const k = clamp(Math.round(skill.gashaMean + gauss(rng) * 1.5), 0, pts.length)
-    pts.sort((a, b) => Math.hypot(a.x - tx, a.y - ty) + rng() * 0.05 - (Math.hypot(b.x - tx, b.y - ty) + rng() * 0.05))
-    for (let i = 0; i < k; i++) fallen.push(pts[i].n)
+    const u = rng()
+    if (u < clean) {
+      fallen.push(n) // success: only the aimed pin
+    } else if (u < reach) {
+      // n fell and took at least one other with it
+      fallen.push(n)
+      for (let tries = 0; fallen.length === 1 && tries < 30; tries++) spreadFall(s, fallen, [n], ux, uy, rng)
+      if (fallen.length === 1) {
+        let best = 0
+        let bestP = 0
+        for (let m = 1; m <= 12; m++) {
+          const p = m === n ? 0 : spread(s, n, m, ux, uy)
+          if (p > bestP) [best, bestP] = [m, p]
+        }
+        if (best) fallen.push(best)
+      }
+    } else if (rng() < NEAR_MISS) {
+      // n stayed up: a near miss can knock over a pin close by, and it may spread
+      const near = []
+      for (let m = 1; m <= 12; m++) {
+        if (m !== n && Math.hypot(xs[m] - tx, ys[m] - ty) < NEAR_RADIUS) near.push(m)
+      }
+      if (near.length) {
+        const m = near[Math.floor(rng() * near.length)]
+        fallen.push(m)
+        spreadFall(s, fallen, [m], ux, uy, rng)
+      }
+    }
   }
 
   // fallen pins travel along the throw and are stood up where they land
-  const len = Math.hypot(tx, ty) || 1
-  const ux = tx / len
-  const uy = ty / len
+  if (fallen.length) s.coll = null
   const mv = skill.move(action.type)
   for (const n of fallen) {
     const along = Math.max(0.03, mv.along + gauss(rng) * mv.alongSd)
@@ -173,7 +293,7 @@ export function greedyAction(s, t, skill) {
   let best = 1
   let bestV = -Infinity
   for (let n = 1; n <= 12; n++) {
-    const p = skill.hitRate(type, Math.hypot(s.xs[n], s.ys[n]))
+    const p = cleanChance(s, n, type, skill)
     let v
     if (n === need) v = 60 * p
     else if (n > need) v = -4 * p
@@ -193,7 +313,7 @@ export function greedyAction(s, t, skill) {
 function finishChance(s, t, skill) {
   const need = TARGET - s.scores[t]
   if (need < 1 || need > 12) return 0
-  return skill.hitRate(skill.preferredType, Math.hypot(s.xs[need], s.ys[need]))
+  return cleanChance(s, need, greedyType(skill), skill)
 }
 
 // Unfinished at the horizon: share out the win by score, a ready finish and misses.
@@ -231,26 +351,39 @@ function seedOf(game, field) {
 }
 
 // The throw types tried on every pin: the player's two most used (other than
-// ガシャ and the 飛ばし), plus both 飛ばし — 低弾道 and 高弾道.
-export function candidateTypes(skill) {
+// ガシャ and the 飛ばし), plus both 飛ばし — 低弾道 and 高弾道. Once enough throws
+// are recorded (`usage` = everyone's counts), a type under 1 % of them is dropped.
+export function candidateTypes(skill, usage = null) {
   const types = [skill.preferredType, ...(skill.usedTypes ?? [])].filter((t) => t && t !== GASHA && !isFly(t))
-  return [...new Set(types)].slice(0, 2).concat([LOW_FLY, HIGH_FLY])
+  const list = [...new Set(types)].slice(0, 2).concat([LOW_FLY, HIGH_FLY])
+  if (!usage || usage.total < MIN_TOTAL_FOR_SHARE) return list
+  return list.filter((t) => (usage.counts.get(t) ?? 0) / usage.total >= MIN_TYPE_SHARE)
+}
+
+/** Pins with another pin within the reach of a falling pin: where a 複数ピン throw makes sense. */
+export function multiPins(field) {
+  return field
+    .filter((p) => field.some((q) => q.n !== p.n && Math.hypot(q.x - p.x, q.y - p.y) - PIN_SPACING < FALL_REACH))
+    .map((p) => p.n)
 }
 
 /**
- * Candidate throws for the current player: every pin alone (each candidate
- * type), plus each tight group as ガシャ. A 低弾道飛ばし is left out when every
- * lane to the pin is blocked (see canLowFly); a 高弾道飛ばし needs no lane.
+ * Candidate throws for the current player, for each candidate type:
+ *   一品狙い at every pin, and 複数ピン at every pin with another within reach.
+ * A 低弾道飛ばし is left out when every lane to the pin is blocked (see
+ * canLowFly); a 高弾道飛ばし needs no lane.
  */
-export function candidateActions(field, skill) {
+export function candidateActions(field, skill, usage = null) {
   const list = []
-  for (const type of candidateTypes(skill)) {
+  const multi = new Set(multiPins(field))
+  for (const type of candidateTypes(skill, usage)) {
     for (let n = 1; n <= 12; n++) {
       if (type === LOW_FLY && !canLowFly(field, n)) continue
       list.push({ kind: 'single', pins: [n], type })
+      // 複数ピン with the player's usual throws (the 飛ばし send pins away, not into each other)
+      if (multi.has(n) && !isFly(type)) list.push({ kind: 'multi', pins: [n], type })
     }
   }
-  for (const group of clusters(field)) list.push({ kind: 'cluster', pins: group, type: GASHA })
   return list
 }
 
@@ -260,24 +393,27 @@ export function candidateActions(field, skill) {
  * (k = 0 is whoever throws next for the team).
  * Returns [{ action, winProb, pHit, expCount, finishNow, oppBefore, oppAfter, reason }] best first.
  */
-export function recommend({ game, field, skillOf, trials = 300, seed }) {
+export function recommend({ game, field, skillOf, trials = 200, seed, usage = null }) {
   if (!game || game.isFinished || !field?.length) return []
   const cur = game.currentTeamIndex
   const base = makeState(game, field)
   if (base.out[cur]) return []
-  const rng = mulberry32(seed ?? seedOf(game, field))
+  const seed0 = seed ?? seedOf(game, field)
   const mySkill = skillOf(cur, 0)
   const opp = nextTeam(base, cur)
   const hasOpp = opp !== cur
   const oppBefore = hasOpp ? finishChance(base, opp, skillOf(opp, 0)) : 0
 
   const results = []
-  const typeOrder = candidateTypes(mySkill)
-  for (const action of candidateActions(field, mySkill)) {
+  const typeOrder = candidateTypes(mySkill, usage)
+  for (const action of candidateActions(field, mySkill, usage)) {
+    // the same random numbers for every candidate
+    const rng = mulberry32(seed0)
     let wins = 0
     let finishNow = 0
     let oppFinish = 0
     let gainSum = 0
+    let countSum = 0
     for (let i = 0; i < trials; i++) {
       const s = cloneState(base)
       const thrown = new Array(s.out.length).fill(0)
@@ -285,6 +421,7 @@ export function recommend({ game, field, skillOf, trials = 300, seed }) {
       const first = throwOnce(s, cur, action, mySkill, rng)
       thrown[cur] = 1
       gainSum += first.gain
+      countSum += first.fallen.length
       if (first.won) {
         wins += 1
         finishNow += 1
@@ -321,28 +458,23 @@ export function recommend({ game, field, skillOf, trials = 300, seed }) {
       wins += result
     }
 
-    const target = action.pins.map((n) => field.find((p) => p.n === n)).filter(Boolean)
-    const c = centroid(target)
-    const d = Math.hypot(c.x, c.y)
-    const pHit = action.kind === 'single' ? mySkill.hitRate(action.type, d) : null
-    // pins standing right next to a single target tend to fall with it
-    const crowded =
-      action.kind === 'single' &&
-      field.some((p) => p.n !== action.pins[0] && Math.hypot(p.x - c.x, p.y - c.y) < PIN_SPACING + 0.08)
+    const n = action.pins[0]
+    const ch = singleChances(base, n, action.type, mySkill)
     results.push({
       action,
-      distance: Math.round(d * 10) / 10,
+      distance: Math.round(Math.hypot(base.xs[n], base.ys[n]) * 10) / 10,
       winProb: wins / trials,
-      pHit,
-      expCount: action.kind === 'cluster' ? Math.min(mySkill.gashaMean, action.pins.length) : null,
+      pHit: ch.clean, // P(only the aimed pin falls)
+      collateral: ch.collateral,
+      expCount: countSum / trials,
       avgGain: gainSum / trials,
-      crowded,
+      crowded: action.kind === 'single' && ch.collateral >= 0.3,
       finishNow: finishNow / trials,
       oppBefore,
       oppAfter: hasOpp ? oppFinish / trials : 0,
       hasOpp,
       // 0 = the player's most used type; the 飛ばし come after their usual throws
-      typeRank: action.kind === 'cluster' ? 0 : typeOrder.indexOf(action.type),
+      typeRank: typeOrder.indexOf(action.type),
     })
   }
 
@@ -358,12 +490,13 @@ export function recommend({ game, field, skillOf, trials = 300, seed }) {
 /**
  * The best `k` different targets, one candidate each. Within a target, a type
  * the player uses more wins when it is within `tol` of the best — smaller gaps
- * are simulation noise (300 trials ≈ ±3 points).
+ * are noise (every candidate is played with the same random numbers, so gaps
+ * this small rarely mean anything).
  */
 export function distinctTargets(results, k = 3, tol = 0.03) {
   const groups = new Map()
   for (const r of results) {
-    const key = r.action.pins.join(',')
+    const key = `${r.action.kind}:${r.action.pins.join(',')}`
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(r)
   }
@@ -380,8 +513,9 @@ export function distinctTargets(results, k = 3, tol = 0.03) {
 /** One short line saying why a candidate is good (or risky). */
 export function reasonFor(r, myScore, danger = false) {
   const a = r.action
-  if (a.kind === 'cluster') {
-    return { kind: '崩し', text: `まとめて約${Math.round(r.expCount * 10) / 10}本を倒す` }
+  const one = (v) => Math.round(v * 10) / 10
+  if (a.kind === 'multi') {
+    return { kind: '複数', text: `当てて平均${one(r.expCount)}本。平均 +${one(r.avgGain)}点` }
   }
   const n = a.pins[0]
   const after = myScore + n
@@ -392,7 +526,7 @@ export function reasonFor(r, myScore, danger = false) {
   }
   if (danger) return { kind: '安全策', text: `失投2回。成功率 ${pct(r.pHit)}% の手` }
   if (r.crowded) {
-    return { kind: '崩し', text: `周りも一緒に倒れやすい。平均 +${Math.round(r.avgGain * 10) / 10}点` }
+    return { kind: '崩し', text: `巻き込み${pct(r.collateral)}%。平均 +${one(r.avgGain)}点` }
   }
   const rest = TARGET - after
   if (rest <= 12) return { kind: '準備', text: `+${n}点で残り${rest}点。次で上がれる形` }
@@ -402,4 +536,9 @@ export function reasonFor(r, myScore, danger = false) {
 /** Label for a candidate's target: "9番" or "3・4・10". */
 export function aimLabel(pins) {
   return pins.length === 1 ? `${pins[0]}番` : pins.join('・')
+}
+
+/** Label for a candidate: "9番" (一品狙い) or "9番から複数" (複数ピン). */
+export function actionLabel(action) {
+  return action.kind === 'multi' ? `${aimLabel(action.pins)}から複数` : aimLabel(action.pins)
 }

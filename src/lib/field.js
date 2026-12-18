@@ -4,7 +4,7 @@
 // the right as seen by the thrower. Throw records keep these coordinates, and
 // every distance is the straight-line distance between two of these points.
 
-import { GASHA } from './throwTypes.js'
+import { GASHA, AIM_MULTI, AIM_BREAK, AIM_SINGLE } from './throwTypes.js'
 
 export const ORIGIN = Object.freeze({ x: 0, y: 0 })
 export const PIN_SPACING = 0.06 // skittles touch in the starting rack (≈5.9 cm wide)
@@ -152,8 +152,9 @@ export function buildMoves(before, after, fallen = []) {
  *              brought down other pins too is a failure, and so is a single pin
  *              that was not the one aimed at
  */
-export function coordSuccess({ aimPins, fallen, score, throwTypeName }) {
-  if (throwTypeName === GASHA) return score > 0
+export function coordSuccess({ aimPins, fallen, score, throwTypeName, aimKind = null }) {
+  if (aimKind === AIM_MULTI) return false // 複数ピン: no success, only what fell
+  if (throwTypeName === GASHA || aimKind === AIM_BREAK) return score > 0
   return fallen.length === 1 && aimPins.includes(fallen[0])
 }
 
@@ -161,12 +162,15 @@ export function coordSuccess({ aimPins, fallen, score, throwTypeName }) {
  * Everything a coordinate-based throw record needs, from the field before and
  * after the throw. `fallen` = the pins that fell (one pin = the score's number).
  */
-export function coordRecordFields({ before, after, aimPins, fallen, score, throwTypeName }) {
-  const aim = aimTarget(before, aimPins)
-  const isSuccessful = coordSuccess({ aimPins, fallen, score, throwTypeName })
+export function coordRecordFields({ before, after, aimPins, fallen, score, throwTypeName, aimKind = AIM_SINGLE }) {
+  // a 複数ピン throw has no aim; its distance is to the middle of what fell
+  const aim = aimKind === AIM_MULTI ? null : aimTarget(before, aimPins)
+  const where = aim ?? aimTarget(before, fallen)
+  const isSuccessful = coordSuccess({ aimPins, fallen, score, throwTypeName, aimKind })
   return {
-    distance: throwDistance(aim),
+    distance: throwDistance(where),
     distanceSource: 'coord',
+    aimKind,
     aim,
     fallen: [...fallen].sort((a, b) => a - b),
     moves: buildMoves(before, after, fallen),

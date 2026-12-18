@@ -8,7 +8,7 @@ import { computed, ref, watch } from 'vue'
 import FieldMap from './FieldMap.vue'
 import AppIcon from './AppIcon.vue'
 import { fitView } from '../lib/field.js'
-import { aimLabel, distinctTargets } from '../lib/strategy.js'
+import { actionLabel, distinctTargets } from '../lib/strategy.js'
 
 const props = defineProps({
   field: { type: Array, required: true },
@@ -53,12 +53,12 @@ const pct = (p) => `${Math.round(p * 100)}`
         <span class="fc-sub">勝率の高い順。タップで地図に表示</span>
       </header>
       <ol v-if="top.length" class="cands">
-        <li v-for="(c, i) in top" :key="c.action.type + c.action.pins.join('-')">
+        <li v-for="(c, i) in top" :key="c.action.kind + c.action.type + c.action.pins.join('-')">
           <button :class="['cand', { on: viewing === i }]" :aria-pressed="viewing === i" @click="viewing = i">
             <span class="c-rank num">{{ i + 1 }}</span>
             <span class="c-main">
               <span class="c-aim">
-                <b>{{ aimLabel(c.action.pins) }}</b>
+                <b>{{ actionLabel(c.action) }}</b>
                 <span class="c-type">{{ c.action.type }}</span>
                 <span v-if="i > 0 && c.close" class="tag outline">ほぼ同じ</span>
               </span>

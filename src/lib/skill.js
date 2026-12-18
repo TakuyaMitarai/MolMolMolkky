@@ -3,8 +3,9 @@
 // average of everyone ("平均プレイヤー"), and below that a built-in default.
 //
 //   hit rate   by throw type and distance (kernel-weighted, shrunk: m = 10).
-//              A hit = the aimed pin fell, whatever else fell with it — the
-//              simulation adds the pins that fall along with it on its own.
+//              A hit is a success: the aimed pin fell and nothing else did
+//              (one pin is the only thing a 一品狙い aims at). A throw that also
+//              brought down other pins is a miss here.
 //              The player's main type (most used) is pulled toward the average
 //              player's; every other type is pulled toward the player's main
 //              type, adjusted by how the average player compares the two. So a
@@ -17,7 +18,7 @@
 // Distances come from coordinates when a record has them, otherwise from the
 // distance picked by hand in older versions — both are just `record.distance`.
 
-import { GASHA, LOW_FLY, HIGH_FLY } from './throwTypes.js'
+import { GASHA, LOW_FLY, HIGH_FLY, isRated } from './throwTypes.js'
 
 const SHRINK_M = 10
 const MOVE_K = 5
@@ -40,9 +41,9 @@ const TYPE_MOVE_DEFAULT = {
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 
 /**
- * Whether the aimed pin fell. Coordinate records know it exactly (a 一品狙い
- * that also brought down other pins is recorded as a failure, but its target
- * did fall); older records only have the success flag.
+ * Whether the aimed pin fell, whatever else fell with it. Not used for the hit
+ * rate (that is the success flag); kept for models that look at what happens
+ * once the target is reached.
  */
 export function targetFell(r) {
   if (Array.isArray(r.fallen) && Array.isArray(r.aim?.pins) && r.aim.pins.length) {
@@ -86,7 +87,7 @@ function typesByUse(records) {
  */
 export function buildSkill(records = [], prior = null) {
   const recs = records.filter((r) => r && r.throwTypeName)
-  const rated = recs.filter((r) => r.throwTypeName !== GASHA && Number(r.distance) > 0)
+  const rated = recs.filter((r) => isRated(r) && Number(r.distance) > 0)
 
   const size = Math.round(TABLE_MAX / TABLE_STEP) + 1
   // kernel-weighted rate of `rs`, shrunk toward p0(d), never rising with distance
@@ -100,7 +101,7 @@ export function buildSkill(records = [], prior = null) {
       for (const r of rs) {
         const w = Math.exp(-((Number(r.distance) - d) ** 2) / (2 * KERNEL_SD * KERNEL_SD))
         n += w
-        if (targetFell(r)) s += w
+        if (r.isSuccessful) s += w
       }
       t[i] = (s + SHRINK_M * p0(d)) / (n + SHRINK_M)
       weight[i] = n + SHRINK_M
@@ -174,7 +175,13 @@ export function buildSkill(records = [], prior = null) {
     ).length
   }
 
-  return { hitRate, missRate, preferredType, usedTypes, move, gashaMean, count, total: recs.length }
+  // how often each throw type is used (all throws but ガシャ) — the share of a
+  // type among everyone's throws decides whether it is still suggested
+  const counts = new Map()
+  for (const r of recs) if (r.throwTypeName !== GASHA) counts.set(r.throwTypeName, (counts.get(r.throwTypeName) ?? 0) + 1)
+  const usage = { counts, total: [...counts.values()].reduce((a, b) => a + b, 0) }
+
+  return { hitRate, missRate, preferredType, usedTypes, move, gashaMean, count, usage, total: recs.length }
 }
 
 /** The average player: everyone's records pooled (used for guests and as the prior). */

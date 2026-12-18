@@ -6,6 +6,8 @@
 // Coordinates are ground metres with the throwing position at (0, 0).
 //   aimPins / fallen: pin numbers separated by spaces ("3 4 10")
 //   moves: "n:kind:x0,y0>x1,y1" joined by ";" — kind f = fallen, p = pushed
+//   fieldBefore: every pin before the throw, "n:x,y" joined by ";"
+//   aimKind: single (一品狙い) / multi (複数ピン, no aim) / break (ガシャ)
 // A user with no throws is written as one row with empty recordDate onward,
 // so registered-but-unused players survive an export/import round-trip.
 
@@ -31,6 +33,8 @@ const HEADER = [
   'aimY',
   'fallen',
   'moves',
+  'fieldBefore',
+  'aimKind',
 ]
 const EMPTY_TAIL = HEADER.length - 2
 
@@ -52,6 +56,21 @@ function decodeMoves(text) {
     out.push({ n: Number(m[1]), kind: m[2] === 'f' ? 'fallen' : 'pushed', from, to, ...moveOf(from, to) })
   }
   return out.length ? out : null
+}
+
+function encodeField(field) {
+  if (!Array.isArray(field) || !field.length) return ''
+  return field.map((p) => `${p.n}:${p.x},${p.y}`).join(';')
+}
+
+function decodeField(text) {
+  if (!text) return null
+  const out = []
+  for (const part of text.split(';')) {
+    const m = part.trim().match(/^(\d+):(-?[\d.]+),(-?[\d.]+)$/)
+    if (m) out.push({ n: Number(m[1]), x: Number(m[2]), y: Number(m[3]) })
+  }
+  return out.length ? out.sort((a, b) => a.n - b.n) : null
 }
 
 const pinList = (text) =>
@@ -99,6 +118,8 @@ export function serializeCsv(users) {
           escapeField(r.aim ? r.aim.y : ''),
           escapeField(Array.isArray(r.fallen) ? r.fallen.join(' ') : ''),
           escapeField(encodeMoves(r.moves)),
+          escapeField(encodeField(r.fieldBefore)),
+          escapeField(r.aimKind ?? ''),
         ].join(',')
       )
     }
@@ -196,6 +217,8 @@ export function parseCsv(text) {
       aimY,
       fallen,
       moves,
+      fieldBefore,
+      aimKind,
     ] = rows[r]
     const trimmedName = (name || '').trim()
     if (!trimmedName) continue
@@ -235,6 +258,9 @@ export function parseCsv(text) {
     if (fallenList) record.fallen = fallenList
     const moveList = decodeMoves(moves)
     if (moveList) record.moves = moveList
+    const before = decodeField(fieldBefore)
+    if (before) record.fieldBefore = before
+    if (aimKind) record.aimKind = aimKind.trim()
     // older files: 飛ばし → 低弾道飛ばし, success by the current rule (so merges match)
     normalizeRecord(record)
     user.throwRecords.push(record)

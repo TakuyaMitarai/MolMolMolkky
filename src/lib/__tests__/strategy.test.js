@@ -43,7 +43,7 @@ describe('skill model', () => {
     expect(buildSkill(recs).move(LOW_FLY).along).toBeGreaterThan(2.5)
   })
 
-  it('counts a 一品狙い that brought down others as a hit (the aimed pin fell), though not a success', () => {
+  it('counts only a clean single as a hit: a 一品狙い that brought down others is a miss', () => {
     const multi = createThrowRecord({
       throwTypeName: '横投げ',
       distance: 4,
@@ -53,12 +53,11 @@ describe('skill model', () => {
       aim: { pins: [5], x: 0, y: 4 },
       fallen: [5, 6],
     })
-    const other = { ...multi, aim: { pins: [12], x: 0, y: 4 }, fallen: [7], score: 7 }
-    expect(targetFell(multi)).toBe(true)
-    expect(targetFell(other)).toBe(false)
-    expect(targetFell({ isSuccessful: true })).toBe(true) // older record without coordinates
+    expect(targetFell(multi)).toBe(true) // the pin did fall…
     const sk = buildSkill(Array.from({ length: 30 }, () => ({ ...multi })))
-    expect(sk.hitRate('横投げ', 4)).toBeGreaterThan(0.9)
+    expect(sk.hitRate('横投げ', 4)).toBeLessThan(0.5) // …but it is not a hit (30 misses pull it down)
+    const clean = { ...multi, score: 5, fallen: [5], isSuccessful: true }
+    expect(buildSkill(Array.from({ length: 30 }, () => ({ ...clean }))).hitRate('横投げ', 4)).toBeGreaterThan(0.9)
   })
 
   it('rates a type the player never threw by their own level, not by everyone else’s', () => {
@@ -131,9 +130,25 @@ describe('recommend', () => {
     expect(candidateTypes(sk)).toEqual(['横投げ', LOW_FLY, HIGH_FLY])
     const rack = candidateActions(initialField(), sk)
     expect(rack.some((a) => a.type === LOW_FLY)).toBe(false) // every pin is boxed in at the start
-    expect(rack.filter((a) => a.type === HIGH_FLY)).toHaveLength(12) // a high one needs no lane
+    expect(rack.filter((a) => a.type === HIGH_FLY && a.kind === 'single')).toHaveLength(12) // a high one needs no lane
     const open = candidateActions(spread(), sk)
     expect(open.filter((a) => a.type === LOW_FLY)).toHaveLength(12)
+    expect(open.some((a) => a.kind === 'multi')).toBe(false) // nothing within 20 cm of anything
+  })
+
+  it('judges a crowded pin harder to hit alone than a lone one at the same distance', () => {
+    const lone = spread().map((p) => (p.n === 9 ? { n: 9, x: 0, y: 5 } : { ...p, y: p.y + 3 }))
+    const crowded = lone.map((p) => (p.n === 10 ? { n: 10, x: 0, y: 5.07 } : p)) // 10 right behind 9
+    const g = duel(20, 20)
+    const r = (field) => recommend({ game: g, field, skillOf, trials: 50 }).find((c) => c.action.kind === 'single' && c.action.pins[0] === 9 && c.action.type === '横投げ')
+    expect(r(crowded).pHit).toBeLessThan(r(lone).pHit - 0.2)
+    expect(r(crowded).collateral).toBeGreaterThan(0.5)
+  })
+
+  it('drops a throw type used in under 1 % of everyone’s throws, once enough are recorded', () => {
+    const usage = { counts: new Map([['横投げ', 400], [LOW_FLY, 60], [HIGH_FLY, 3]]), total: 463 }
+    expect(candidateTypes(sk, usage)).toEqual(['横投げ', LOW_FLY])
+    expect(candidateTypes(sk, { ...usage, total: 100 })).toEqual(['横投げ', LOW_FLY, HIGH_FLY]) // too few yet
   })
 
   it('lists different targets, preferring the usual throw when types are within noise', () => {
@@ -142,12 +157,14 @@ describe('recommend', () => {
     expect(top.map((c) => `${c.action.pins[0]}${c.action.type}`)).toEqual([`3${HIGH_FLY}`, '8横投げ', '5横投げ'])
   })
 
-  it('is stable for the same state and offers a ガシャ for the rack', () => {
+  it('is stable for the same state and offers 複数ピン throws where pins stand close', () => {
     const g = duel(0, 0)
     const a = recommend({ game: g, field: initialField(), skillOf, trials: 100 })
     const b = recommend({ game: g, field: initialField(), skillOf, trials: 100 })
     expect(a.map((r) => r.winProb)).toEqual(b.map((r) => r.winProb))
-    expect(a.some((r) => r.action.kind === 'cluster')).toBe(true)
+    const multi = a.filter((r) => r.action.kind === 'multi')
+    expect(multi.length).toBeGreaterThan(0)
+    expect(Math.max(...multi.map((r) => r.expCount))).toBeGreaterThan(2) // the fall spreads in the rack
     expect(pinOf(initialField(), 1)).toBeTruthy()
   })
 })

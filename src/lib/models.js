@@ -45,12 +45,19 @@ export function createThrowRecord({
   aim = null,
   fallen = null,
   moves = null,
+  //   fieldBefore: [{ n, x, y }×12] — every pin before the throw, so each
+  //   pin's position relative to the aim can be worked out later
+  fieldBefore = null,
+  //   aimKind: 'single' (一品狙い) | 'multi' (複数ピン, no aim) | 'break' (ガシャ)
+  aimKind = null,
 }) {
   const record = { id, date, throwTypeName, distance, score, isSuccessful, notes, matchId, matchDate, gameNumber }
   if (distanceSource) record.distanceSource = distanceSource
+  if (aimKind) record.aimKind = aimKind
   if (aim) record.aim = aim
   if (fallen) record.fallen = fallen
   if (moves) record.moves = moves
+  if (fieldBefore) record.fieldBefore = fieldBefore
   return record
 }
 

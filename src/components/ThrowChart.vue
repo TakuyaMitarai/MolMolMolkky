@@ -5,6 +5,7 @@
 // "対戦ごとの成功率"). `flat` drops the card frame when nested in a card.
 import { computed } from 'vue'
 import { distanceBin } from '../lib/field.js'
+import { isRated } from '../lib/throwTypes.js'
 
 const props = defineProps({
   records: { type: Array, required: true },
@@ -30,6 +31,7 @@ const distanceData = computed(() => {
   const map = new Map()
   for (let d = 4; d <= 12; d++) map.set(d, { success: 0, total: 0 })
   for (const r of props.records) {
+    if (!isRated(r)) continue // 複数ピン throws have no success
     const d = distanceBin(r.distance)
     const cur = map.get(d) ?? { success: 0, total: 0 }
     cur.total += 1

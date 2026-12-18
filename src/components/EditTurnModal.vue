@@ -13,6 +13,8 @@ const props = defineProps({
   detailed: { type: Boolean, default: false },
   throwTypes: { type: Array, default: () => [] },
   details: { type: Object, default: null },
+  // demo record with coordinates: success and distance come from the pins
+  coord: { type: Boolean, default: false },
 })
 const emit = defineEmits(['confirm', 'close'])
 
@@ -104,7 +106,10 @@ function confirm() {
         </div>
       </div>
 
-      <template v-if="!isGasha && !isMissSel">
+      <p v-if="coord" class="hint">
+        成否と距離はピンの記録から決まります（倒れたのが1本だけで、それが狙いなら成功）。倒れたピンを入れ直したいときは「1投戻す」で戻してから入れてください。
+      </p>
+      <template v-else-if="!isGasha && !isMissSel">
         <div class="group">
           <span class="label">結果</span>
           <div class="seg" role="radiogroup" aria-label="結果">
