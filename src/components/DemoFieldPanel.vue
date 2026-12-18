@@ -1,13 +1,14 @@
 <script setup>
 // Demo: the field before a throw — candidate throws ranked by win rate, to
 // compare (tap one to see its target on the map), and the map itself.
+// The list shows three different targets, each with its best throw type.
 // The aim is not chosen here: it is asked after the pins are entered.
 // The first throw of a game is always a break (ガシャ), so no candidates then.
 import { computed, ref, watch } from 'vue'
 import FieldMap from './FieldMap.vue'
 import AppIcon from './AppIcon.vue'
 import { fitView } from '../lib/field.js'
-import { aimLabel } from '../lib/strategy.js'
+import { aimLabel, distinctTargets } from '../lib/strategy.js'
 
 const props = defineProps({
   field: { type: Array, required: true },
@@ -16,7 +17,9 @@ const props = defineProps({
 })
 const emit = defineEmits(['adjust'])
 
-const top = computed(() => props.candidates.slice(0, 3))
+// three different targets, each with its best throw type — the player's usual
+// one when another type is only within noise of it
+const top = computed(() => distinctTargets(props.candidates, 3))
 const viewing = ref(0)
 watch(
   () => props.candidates,

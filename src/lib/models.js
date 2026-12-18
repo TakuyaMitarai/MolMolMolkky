@@ -1,6 +1,8 @@
 // Domain model factory functions — plain JS objects mirroring the Swift structs.
 // IDs use crypto.randomUUID(). Dates are ISO 8601 strings (JSON/CSV friendly).
 
+import { GASHA, LOW_FLY, HIGH_FLY } from './throwTypes.js'
+
 export function uuid() {
   return crypto.randomUUID()
 }
@@ -61,9 +63,10 @@ export function defaultThrowTypes() {
   return [
     createThrowType('横投げ', { isDefault: true, isDeletable: true }),
     createThrowType('縦投げ', { isDefault: true, isDeletable: true }),
-    createThrowType('飛ばし', { isDefault: true, isDeletable: true }),
+    createThrowType(LOW_FLY, { isDefault: true, isDeletable: true }),
+    createThrowType(HIGH_FLY, { isDefault: true, isDeletable: true }),
     createThrowType('バック', { isDefault: true, isDeletable: true }),
-    createThrowType('ガシャ', { isDefault: true, isDeletable: false }),
+    createThrowType(GASHA, { isDefault: true, isDeletable: false }),
     createThrowType('ふわ投げ', { isDefault: true, isDeletable: true }),
   ]
 }

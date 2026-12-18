@@ -6,13 +6,17 @@
 // ground to pan once zoomed in. Pins grow with the zoom (up to their real
 // spacing) so they stay readable without covering each other more than needed.
 //
+// `bounds` (metres) lets the map slide beyond the pins from the start, at the
+// same scale — e.g. 15 m ahead and 15 m to each side — so a pin can be put
+// wherever it landed. Dragging a pin to the edge slides the map along with it.
+//
 // Editing (`editable`): pins listed in `movable` can be dragged straight away;
 // a tap on empty ground moves the `active` pin there. Emits
 //   pick({ n })          a pin was tapped
 //   place({ n, x, y })   a pin was dragged (n) or the ground was tapped (n = null)
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
-import { PIN_SPACING } from '../lib/field.js'
+import { PIN_SPACING, MOLKKAARI_LENGTH, THROW_ZONE } from '../lib/field.js'
 
 const props = defineProps({
   pins: { type: Array, required: true }, // [{ n, x, y }]
@@ -23,6 +27,7 @@ const props = defineProps({
   movable: { type: Array, default: () => [] },
   moves: { type: Array, default: () => [] }, // [{ n, kind, from, to }]
   editable: { type: Boolean, default: false },
+  bounds: { type: Object, default: null }, // area the map can slide over (m); null = only when zoomed
   label: { type: String, default: 'スキットルの位置' },
 })
 const emit = defineEmits(['pick', 'place'])
@@ -42,6 +47,7 @@ onMounted(() => {
   svgEl.value.addEventListener('wheel', onWheel, { passive: false })
 })
 onBeforeUnmount(() => {
+  stopEdge()
   ro?.disconnect()
   svgEl.value?.removeEventListener('wheel', onWheel)
 })
@@ -54,17 +60,33 @@ const baseH = computed(() => props.view.maxY - props.view.minY)
 watch(
   () => [props.view.minX, props.view.maxX, props.view.minY, props.view.maxY],
   () => {
-    if (zoom.value === 1) center.value = null
+    if (zoom.value === 1 && !props.bounds) center.value = null
   }
 )
+
+// where the view may go: the base view, widened to `bounds` when given
+const panArea = computed(() => {
+  const v = props.view
+  const b = props.bounds
+  if (!b) return v
+  return {
+    minX: Math.min(v.minX, b.minX),
+    maxX: Math.max(v.maxX, b.maxX),
+    minY: Math.min(v.minY, b.minY),
+    maxY: Math.max(v.maxY, b.maxY),
+  }
+})
+const canPan = computed(() => zoom.value > 1 || !!props.bounds)
+// the view is somewhere other than the starting one (zoomed or slid)
+const moved = computed(() => zoom.value > 1 || center.value != null)
 
 function clampCenter(c, z) {
   const w = baseW.value / z
   const h = baseH.value / z
-  const v = props.view
+  const a = panArea.value
   return {
-    x: Math.min(v.maxX - w / 2, Math.max(v.minX + w / 2, c.x)),
-    y: Math.min(v.maxY - h / 2, Math.max(v.minY + h / 2, c.y)),
+    x: Math.min(a.maxX - w / 2, Math.max(a.minX + w / 2, c.x)),
+    y: Math.min(a.maxY - h / 2, Math.max(a.minY + h / 2, c.y)),
   }
 }
 const eff = computed(() => {
@@ -75,6 +97,7 @@ const eff = computed(() => {
   return { minX: c.x - w / 2, maxX: c.x + w / 2, minY: c.y - h / 2, maxY: c.y + h / 2, w, h }
 })
 const viewBox = computed(() => `${eff.value.minX} ${-eff.value.maxY} ${eff.value.w} ${eff.value.h}`)
+const curCenter = () => ({ x: eff.value.minX + eff.value.w / 2, y: eff.value.minY + eff.value.h / 2 })
 const k = computed(() => eff.value.w / widthPx.value) // metres per CSS pixel
 
 // pin size follows the zoom: about half the rack spacing, 9–22 px
@@ -93,7 +116,7 @@ function zoomAt(z, fx = 0.5, fy = 0.5) {
   const h = baseH.value / nz
   const c = { x: wx - fx * w + w / 2, y: wy + fy * h - h / 2 }
   zoom.value = nz
-  center.value = nz === 1 ? null : clampCenter(c, nz)
+  center.value = nz === 1 && !props.bounds ? null : clampCenter(c, nz)
 }
 // what the +/− buttons zoom toward: the active pin, the pins that can move,
 // the highlighted target, or else all the pins
@@ -108,9 +131,9 @@ const focus = computed(() => {
 })
 function zoomButton(factor) {
   const nz = Math.min(MAX_ZOOM, Math.max(1, zoom.value * factor))
-  if (nz === 1) return zoomReset()
-  // from the full view, zoom in on the focus; once zoomed, keep the current centre
-  const c = zoom.value === 1 ? focus.value : { x: eff.value.minX + eff.value.w / 2, y: eff.value.minY + eff.value.h / 2 }
+  if (nz === 1 && !props.bounds) return zoomReset()
+  // from the starting view, zoom in on the focus; once zoomed or slid, keep the current centre
+  const c = center.value == null ? focus.value : curCenter()
   zoom.value = nz
   center.value = clampCenter(c, nz)
 }
@@ -139,9 +162,13 @@ const grid = computed(() => {
   const ys = []
   for (let x = Math.ceil(e.minX / step) * step; x <= e.maxX + 1e-9; x += step) xs.push(+x.toFixed(2))
   for (let y = Math.ceil(e.minY / step) * step; y <= e.maxY + 1e-9; y += step) ys.push(+y.toFixed(2))
-  const labelled = ys.filter((y) => Math.abs(y / every - Math.round(y / every)) < 1e-6)
-  return { xs, ys, labelled }
+  const on = (v) => Math.abs(v / every - Math.round(v / every)) < 1e-6
+  const labelled = ys.filter(on)
+  // x labels along the bottom, kept clear of the y labels on the left
+  const labelledX = xs.filter((x) => on(x) && (x - e.minX) / k.value > 44)
+  return { xs, ys, labelled, labelledX }
 })
+const fmtX = (x) => (Math.abs(x) < 1e-6 ? '0' : `${x > 0 ? '右' : '左'}${fmt(Math.abs(x))} m`)
 
 const hiSet = computed(() => new Set(props.highlight))
 const fallenSet = computed(() => new Set(props.fallen))
@@ -156,11 +183,46 @@ const shownMoves = computed(() => props.moves.filter((m) => Math.hypot(m.to.x - 
 const pointers = new Map()
 let gesture = null // { mode: 'pin'|'pan'|'tap'|'pinch', ... }
 
+// screen → ground, from the current view (the svg keeps the view's aspect
+// ratio, so this stays right even before the DOM catches up with a slide)
 function toWorld(clientX, clientY) {
-  const ctm = svgEl.value.getScreenCTM()
-  if (!ctm) return { x: 0, y: 0 }
-  const p = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse())
-  return { x: p.x, y: -p.y }
+  const rect = svgEl.value.getBoundingClientRect()
+  const e = eff.value
+  return {
+    x: e.minX + ((clientX - rect.left) / (rect.width || 1)) * e.w,
+    y: e.maxY - ((clientY - rect.top) / (rect.height || 1)) * e.h,
+  }
+}
+
+// a pin dragged near the edge slides the map (up to 8 px a frame)
+const EDGE = 32
+let edgeRaf = 0
+let lastClient = null
+function edgeVelocity(x, y) {
+  const rect = svgEl.value.getBoundingClientRect()
+  const f = (d) => Math.min(1, Math.max(0, (EDGE - d) / EDGE))
+  const left = f(x - rect.left)
+  const right = f(rect.right - x)
+  const top = f(y - rect.top)
+  const bottom = f(rect.bottom - y)
+  return { vx: right - left, vy: top - bottom } // top of the map = farther away (+y)
+}
+function edgeTick() {
+  edgeRaf = 0
+  if (!gesture || gesture.mode !== 'pin' || !lastClient || !canPan.value) return
+  const { vx, vy } = edgeVelocity(lastClient.x, lastClient.y)
+  if (!vx && !vy) return
+  const step = 8 * k.value
+  const c = curCenter()
+  center.value = clampCenter({ x: c.x + vx * step, y: c.y + vy * step }, zoom.value)
+  const pt = toWorld(lastClient.x, lastClient.y)
+  emit('place', { n: gesture.n, x: pt.x, y: pt.y })
+  edgeRaf = requestAnimationFrame(edgeTick)
+}
+function stopEdge() {
+  if (edgeRaf) cancelAnimationFrame(edgeRaf)
+  edgeRaf = 0
+  lastClient = null
 }
 function nearest(pt, list, within) {
   let best = null
@@ -210,9 +272,11 @@ function onMove(e) {
   if (gesture.mode === 'pin') {
     if (!gesture.moved && Math.hypot(dx, dy) < 4) return
     gesture.moved = true
+    lastClient = { x: e.clientX, y: e.clientY }
     const pt = toWorld(e.clientX, e.clientY)
     emit('place', { n: gesture.n, x: pt.x, y: pt.y })
-  } else if (gesture.mode === 'tap' && Math.hypot(dx, dy) > 6 && zoom.value > 1) {
+    if (!edgeRaf && canPan.value) edgeRaf = requestAnimationFrame(edgeTick)
+  } else if (gesture.mode === 'tap' && Math.hypot(dx, dy) > 6 && canPan.value) {
     gesture.mode = 'pan'
   }
   if (gesture.mode === 'pan') {
@@ -222,6 +286,7 @@ function onMove(e) {
 }
 function onUp(e) {
   pointers.delete(e.pointerId)
+  stopEdge()
   if (!gesture) return
   if (gesture.mode === 'pinch') {
     if (pointers.size === 0) gesture = null
@@ -237,6 +302,7 @@ function onUp(e) {
 }
 function onCancel(e) {
   pointers.delete(e.pointerId)
+  stopEdge()
   gesture = null
 }
 
@@ -247,7 +313,7 @@ const fmt = (v) => (Math.round(v * 10) / 10).toString()
   <div ref="wrapEl" class="map-wrap">
     <svg
       ref="svgEl"
-      :class="['field-map', { editable, zoomed: zoom > 1 }]"
+      :class="['field-map', { editable, zoomed: zoom > 1, slidable: !!bounds }]"
       :viewBox="viewBox"
       :style="{ aspectRatio: `${baseW} / ${baseH}` }"
       preserveAspectRatio="xMidYMid meet"
@@ -273,6 +339,15 @@ const fmt = (v) => (Math.round(v * 10) / 10).toString()
         <text v-for="y in grid.labelled" :key="'ty' + y" :x="eff.minX + 4 * k" :y="-y - 3 * k" :font-size="small" class="grid-label">
           {{ fmt(y) }} m
         </text>
+        <text v-for="x in grid.labelledX" :key="'tx' + x" :x="x + 3 * k" :y="-eff.minY - 5 * k" :font-size="small" class="grid-label">
+          {{ fmtX(x) }}
+        </text>
+      </g>
+
+      <!-- the mölkkaari at (0, 0); the right 54 cm, where throws are released, drawn solid -->
+      <g class="kaari">
+        <rect :x="-MOLKKAARI_LENGTH / 2" :y="-0.03" :width="MOLKKAARI_LENGTH" :height="0.06" class="plank" :stroke-width="1 * k" />
+        <line :x1="THROW_ZONE.minX" :x2="THROW_ZONE.maxX" :y1="0" :y2="0" class="zone" :stroke-width="3 * k" />
       </g>
 
       <g class="moves">
@@ -324,11 +399,11 @@ const fmt = (v) => (Math.round(v * 10) / 10).toString()
       <button type="button" class="z-btn" aria-label="縮小" :disabled="zoom <= 1" @click="zoomOut">
         <AppIcon name="minus" :size="18" />
       </button>
-      <button v-if="zoom > 1" type="button" class="z-btn" aria-label="全体を表示" @click="zoomReset">
+      <button v-if="moved" type="button" class="z-btn" aria-label="元の表示に戻す" @click="zoomReset">
         <AppIcon name="fit" :size="18" />
       </button>
+      <span v-if="zoom > 1" class="z-level num">×{{ zoom.toFixed(1) }}</span>
     </div>
-    <span v-if="zoom > 1" class="z-level num">×{{ zoom.toFixed(1) }}</span>
   </div>
 </template>
 
@@ -361,6 +436,14 @@ const fmt = (v) => (Math.round(v * 10) / 10).toString()
 .grid-label {
   fill: var(--ink-2);
   font-weight: 600;
+}
+.plank {
+  fill: var(--sky-200);
+  stroke: var(--navy);
+}
+.zone {
+  stroke: var(--navy);
+  stroke-linecap: round;
 }
 .ghost {
   fill: none;
@@ -426,10 +509,8 @@ const fmt = (v) => (Math.round(v * 10) / 10).toString()
   background: var(--sky-100);
 }
 .z-level {
-  position: absolute;
-  left: 8px;
-  bottom: 8px;
-  padding: 2px 8px;
+  align-self: center;
+  padding: 2px 6px;
   border-radius: 999px;
   font-size: 0.75rem;
   font-weight: 700;

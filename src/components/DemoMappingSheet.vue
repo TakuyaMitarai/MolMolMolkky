@@ -2,21 +2,35 @@
 // Demo: what happens after the pins that fell are picked on the rack and
 // 決定 is pressed (or 失投, or 「ピンの位置を直す」).
 //
-//   1 pin      投げ方 → place that pin (aim = that pin, success)
-//   2+ pins    ガシャ / 一品狙い / 記録しない → (一品狙い: the aimed pin and 投げ方)
+//   1 pin      投げ方 → place that pin (aim = that pin, success). 「狙いは別のピン」
+//              picks the pin that was really aimed at → a failure
+//   2+ pins    ガシャ / 一品狙い / 記録しない → (一品狙い: the aimed pin and 投げ方,
+//              always a failure: more than one pin fell)
 //              → place the picked pins (each can be dragged straight away)
 //   失投       the aimed pin and 投げ方 only — positions are not asked
 //   first throw of a game: always ガシャ, nothing asked but the positions
 //   adjust     correct the map: every pin can be dragged
+// The map slides 15 m ahead and 15 m to each side (FIELD_LIMIT), the same scale.
 //
 // The pins were stood up where they fell before the score is entered.
 import { computed, ref } from 'vue'
 import BottomSheet from './BottomSheet.vue'
 import FieldMap from './FieldMap.vue'
-import { cloneField, pinOf, snapPoint, buildMoves, fitView, dist, throwDistance, aimTarget } from '../lib/field.js'
+import {
+  cloneField,
+  pinOf,
+  snapPoint,
+  buildMoves,
+  fitView,
+  dist,
+  throwDistance,
+  aimTarget,
+  coordSuccess,
+  clampToField,
+  FIELD_LIMIT,
+} from '../lib/field.js'
 import { aimLabel } from '../lib/strategy.js'
-
-const GASHA = 'ガシャ'
+import { GASHA } from '../lib/throwTypes.js'
 const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
 const props = defineProps({
@@ -39,6 +53,8 @@ const recordable = props.recording && props.mode !== 'adjust'
 const kind = ref(props.opening ? 'gasha' : multi ? null : 'single') // 'single' | 'gasha' | 'aim' | 'none'
 const type = ref(props.opening ? GASHA : props.defaultType === GASHA ? '横投げ' : props.defaultType)
 const aimPin = ref(null) // for 一品狙い and 失投
+const otherAim = ref(null) // 1 pin: the pin really aimed at, when it was not the one that fell
+const choosingOther = ref(false)
 
 const firstStep = props.mode === 'adjust' ? 'place' : props.mode === 'miss' ? 'miss' : multi && recordable && !props.opening ? 'kind' : 'place'
 const step = ref(firstStep)
@@ -47,6 +63,13 @@ const pins = ref(cloneField(props.field))
 const movable = props.mode === 'adjust' ? ALL : [...props.selected]
 const active = ref(props.mode === 'adjust' ? null : movable[0] ?? null)
 const view = fitView(props.field, { left: 0.9, right: 0.9, back: 0.5, front: 2.2, minW: 2.4, aspect: 1.05 })
+// the map can slide over the whole area where pins may be put (a little margin to see the edge)
+const bounds = {
+  minX: FIELD_LIMIT.minX - 0.3,
+  maxX: FIELD_LIMIT.maxX + 0.3,
+  minY: FIELD_LIMIT.minY - 0.5,
+  maxY: FIELD_LIMIT.maxY + 0.3,
+}
 
 const fallen = computed(() => (props.mode === 'throw' ? props.selected : []))
 const moves = computed(() => buildMoves(props.field, pins.value, fallen.value))
@@ -54,13 +77,21 @@ const nonGashaTypes = computed(() => props.throwTypes.filter((t) => t.name !== G
 
 const aimPins = computed(() => {
   if (props.mode === 'miss') return aimPin.value ? [aimPin.value] : []
-  if (kind.value === 'single') return [props.selected[0]]
+  if (kind.value === 'single') return otherAim.value && type.value !== GASHA ? [otherAim.value] : [props.selected[0]]
   if (kind.value === 'aim') return aimPin.value ? [aimPin.value] : []
   if (kind.value === 'gasha') return props.opening ? ALL : [...props.selected]
   return []
 })
 const willRecord = computed(() => recordable && kind.value !== 'none')
 const aimDistance = computed(() => (aimPins.value.length ? throwDistance(aimTarget(props.field, aimPins.value)) : null))
+const success = computed(() =>
+  coordSuccess({ aimPins: aimPins.value, fallen: fallen.value, score, throwTypeName: type.value })
+)
+const showOtherAim = computed(() => kind.value === 'single' && willRecord.value && !props.opening && type.value !== GASHA)
+function chooseOther(n) {
+  otherAim.value = n === props.selected[0] ? null : n
+  choosingOther.value = false
+}
 
 const activeInfo = computed(() => {
   if (active.value == null) return null
@@ -87,7 +118,7 @@ function place({ n, x, y }) {
   const target = n ?? active.value
   if (target == null || !movable.includes(target)) return
   active.value = target
-  const p = snapPoint({ x, y }, pins.value, target)
+  const p = snapPoint(clampToField({ x, y }), pins.value, target)
   pins.value = pins.value.map((q) => (q.n === target ? { n: q.n, x: p.x, y: p.y } : q))
 }
 function resetActive() {
@@ -133,7 +164,7 @@ const fmt2 = (v) => v.toFixed(2)
       </button>
       <button class="kind" @click="chooseKind('aim')">
         <strong>一品狙い</strong>
-        <span>1本を狙って、ほかも倒れた。次に狙いを選びます</span>
+        <span>1本を狙って、ほかも倒れた。失敗として記録します。次に狙いを選びます</span>
       </button>
       <button class="kind quiet" @click="chooseKind('none')">
         <strong>記録しない</strong>
@@ -198,14 +229,40 @@ const fmt2 = (v) => v.toFixed(2)
         <span class="label">記録</span>
         <b>{{ kind === 'gasha' ? 'ガシャ' : `${aimLabel(aimPins)}狙い・${type}` }}</b>
         <span v-if="aimDistance != null" class="num">{{ aimDistance }} m</span>
+        <span v-if="kind === 'aim'" class="verdict">失敗（{{ count }}本倒れた）</span>
       </p>
+
+      <!-- 1 pin: the aim is that pin, unless it was not the one aimed at -->
+      <div v-if="showOtherAim" class="group">
+        <div class="aim-row">
+          <span class="label">狙い</span>
+          <b>{{ aimPins[0] }}番</b>
+          <span class="verdict">{{ success ? '成功' : `失敗（倒れたのは${selected[0]}番）` }}</span>
+          <button type="button" class="link" :aria-expanded="choosingOther" @click="choosingOther = !choosingOther">
+            {{ otherAim ? '選び直す' : '狙いは別のピン' }}
+          </button>
+          <button v-if="otherAim" type="button" class="link" @click="chooseOther(selected[0])">倒れたピンに戻す</button>
+        </div>
+        <div v-if="choosingOther" class="pin-grid" aria-label="狙ったピン">
+          <button
+            v-for="n in 12"
+            :key="'oa' + n"
+            type="button"
+            :class="['pin-key', 'pick', { selected: aimPins[0] === n }]"
+            :aria-pressed="aimPins[0] === n"
+            @click="chooseOther(n)"
+          >
+            {{ n }}
+          </button>
+        </div>
+      </div>
 
       <div class="group">
         <p class="how">
           <template v-if="mode === 'adjust'">直したいピンをドラッグします。タップしたピンは、地図をタップした場所へも動かせます。</template>
           <template v-else-if="movable.length > 1">色の付いたピンをそのままドラッグして、立て直した位置に置きます。地図をタップすると、最後に触ったピンがそこへ動きます。</template>
           <template v-else>{{ movable[0] }}番をドラッグするか、地図をタップした場所へ置きます。</template>
-          10 cm 単位で吸着します。
+          10 cm 単位で吸着します。地図は何もないところをスライドすると 15 m 先・左右 15 m まで動き、ピンを端まで運ぶと地図も一緒に動きます。
         </p>
         <FieldMap
           :pins="pins"
@@ -214,6 +271,7 @@ const fmt2 = (v) => v.toFixed(2)
           :movable="movable"
           :active="active"
           :moves="moves"
+          :bounds="bounds"
           editable
           label="ピンを置く地図"
           @pick="pick"
@@ -304,6 +362,20 @@ const fmt2 = (v) => v.toFixed(2)
 .summary .num {
   font-size: 0.8125rem;
   color: var(--ink-2);
+}
+.verdict {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--navy);
+}
+.aim-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.aim-row .label {
+  margin: 0;
 }
 .how {
   font-size: 0.8125rem;

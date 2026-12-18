@@ -3,12 +3,8 @@
 // localStorage, and provides CSV import/export.
 
 import { defineStore } from 'pinia'
-import {
-  createUser,
-  createGameRecord,
-  defaultThrowTypes,
-  createThrowType,
-} from '../lib/models.js'
+import { createUser, createGameRecord, defaultThrowTypes, createThrowType } from '../lib/models.js'
+import { migrateAll, ensureThrowTypes } from '../lib/migrate.js'
 import { getRecommendations } from '../lib/recommendations.js'
 import { resetWithSameTeams } from '../lib/gameEngine.js'
 import { serializeCsv, parseCsv, mergeUsers } from '../lib/csv.js'
@@ -41,7 +37,9 @@ export const useDataStore = defineStore('data', {
         this.throwTypes =
           saved.throwTypes && saved.throwTypes.length ? saved.throwTypes : defaultThrowTypes()
         this.demoMode = !!saved.demoMode
-        this.ensureDefaults()
+        // older data: 飛ばし → 低弾道飛ばし, coordinate records re-checked for success
+        const changed = migrateAll(this)
+        if (this.ensureDefaults() || changed) this.persist()
       }
       this.loaded = true
     },
@@ -172,14 +170,12 @@ export const useDataStore = defineStore('data', {
       this.throwTypes = newList
       this.persist()
     },
-    // Ensure default throw types exist for users with older saved data.
+    // Ensure default throw types exist for users with older saved data
+    // (飛ばし becomes 低弾道飛ばし, 高弾道飛ばし is added). Returns true on change.
     ensureDefaults() {
-      if (!this.throwTypes.some((t) => t.name === '飛ばし')) {
-        this.throwTypes.splice(2, 0, createThrowType('飛ばし', { isDefault: true }))
-      }
-      if (!this.throwTypes.some((t) => t.name === 'ふわ投げ')) {
-        this.throwTypes.push(createThrowType('ふわ投げ', { isDefault: true }))
-      }
+      const { list, changed } = ensureThrowTypes(this.throwTypes)
+      if (changed) this.throwTypes = list
+      return changed
     },
 
     // ----- CSV import / export -----

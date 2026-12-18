@@ -2,7 +2,14 @@
 // strategy simulation draws from. Few records are pulled toward a prior: the
 // average of everyone ("平均プレイヤー"), and below that a built-in default.
 //
-//   hit rate   by throw type and distance (kernel-weighted, shrunk: m = 10)
+//   hit rate   by throw type and distance (kernel-weighted, shrunk: m = 10).
+//              A hit = the aimed pin fell, whatever else fell with it — the
+//              simulation adds the pins that fall along with it on its own.
+//              The player's main type (most used) is pulled toward the average
+//              player's; every other type is pulled toward the player's main
+//              type, adjusted by how the average player compares the two. So a
+//              type someone has never thrown rates like their usual throw, not
+//              like everyone else's.
 //   miss rate  share of 0-point throws
 //   movement   how far a fallen pin travels (along / across the throw), by type
 //   gasha      how many pins a ガシャ throw knocks down on average
@@ -10,7 +17,8 @@
 // Distances come from coordinates when a record has them, otherwise from the
 // distance picked by hand in older versions — both are just `record.distance`.
 
-const GASHA = 'ガシャ'
+import { GASHA, LOW_FLY, HIGH_FLY } from './throwTypes.js'
+
 const SHRINK_M = 10
 const MOVE_K = 5
 const KERNEL_SD = 0.6 // m
@@ -22,13 +30,26 @@ const DEFAULT_TYPE = '横投げ'
 
 const MOVE_DEFAULT = { along: 0.9, alongSd: 0.5, lateralSd: 0.3 }
 const TYPE_MOVE_DEFAULT = {
-  飛ばし: { along: 1.6, alongSd: 0.7, lateralSd: 0.4 },
+  [LOW_FLY]: { along: 1.6, alongSd: 0.7, lateralSd: 0.4 },
+  [HIGH_FLY]: { along: 1.3, alongSd: 0.7, lateralSd: 0.45 },
   ふわ投げ: { along: 0.5, alongSd: 0.3, lateralSd: 0.2 },
   バック: { along: 0.8, alongSd: 0.5, lateralSd: 0.35 },
   ガシャ: { along: 0.7, alongSd: 0.5, lateralSd: 0.5 },
 }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
+
+/**
+ * Whether the aimed pin fell. Coordinate records know it exactly (a 一品狙い
+ * that also brought down other pins is recorded as a failure, but its target
+ * did fall); older records only have the success flag.
+ */
+export function targetFell(r) {
+  if (Array.isArray(r.fallen) && Array.isArray(r.aim?.pins) && r.aim.pins.length) {
+    return r.aim.pins.some((n) => r.fallen.includes(n))
+  }
+  return !!r.isSuccessful
+}
 
 /** Built-in hit rate when nobody has data yet: ~92 % at the rack, falling with distance. */
 export function defaultHitRate(d) {
@@ -67,11 +88,9 @@ export function buildSkill(records = [], prior = null) {
   const recs = records.filter((r) => r && r.throwTypeName)
   const rated = recs.filter((r) => r.throwTypeName !== GASHA && Number(r.distance) > 0)
 
-  const tables = new Map()
-  function table(type) {
-    if (tables.has(type)) return tables.get(type)
-    const rs = rated.filter((r) => r.throwTypeName === type)
-    const size = Math.round(TABLE_MAX / TABLE_STEP) + 1
+  const size = Math.round(TABLE_MAX / TABLE_STEP) + 1
+  // kernel-weighted rate of `rs`, shrunk toward p0(d), never rising with distance
+  function smooth(rs, p0) {
     const t = new Float64Array(size)
     const weight = new Float64Array(size)
     for (let i = 0; i < size; i++) {
@@ -81,29 +100,45 @@ export function buildSkill(records = [], prior = null) {
       for (const r of rs) {
         const w = Math.exp(-((Number(r.distance) - d) ** 2) / (2 * KERNEL_SD * KERNEL_SD))
         n += w
-        if (r.isSuccessful) s += w
+        if (targetFell(r)) s += w
       }
-      const p0 = prior ? prior.hitRate(type, d) : defaultHitRate(d)
-      t[i] = (s + SHRINK_M * p0) / (n + SHRINK_M)
+      t[i] = (s + SHRINK_M * p0(d)) / (n + SHRINK_M)
       weight[i] = n + SHRINK_M
     }
     decreasingFit(t, weight) // farther is never easier
+    return t
+  }
+  const at = (t, d) => t[clamp(Math.round(d / TABLE_STEP), 0, t.length - 1)]
+
+  const usedTypes = typesByUse(rated)
+  const preferredType = usedTypes[0] ?? prior?.preferredType ?? DEFAULT_TYPE
+
+  const tables = new Map()
+  function table(type) {
+    if (tables.has(type)) return tables.get(type)
+    const rs = rated.filter((r) => r.throwTypeName === type)
+    let p0
+    if (type === preferredType) {
+      p0 = (d) => (prior ? prior.hitRate(type, d) : defaultHitRate(d))
+    } else {
+      const main = table(preferredType)
+      // how the average player does with this type compared with the main one
+      const factor = (d) =>
+        prior ? clamp(prior.hitRate(type, d) / Math.max(0.05, prior.hitRate(preferredType, d)), 0.5, 1.5) : 1
+      p0 = (d) => clamp(at(main, d) * factor(d), 0.02, 0.98)
+    }
+    const t = smooth(rs, p0)
     tables.set(type, t)
     return t
   }
 
   function hitRate(type, d) {
-    const t = table(type === GASHA ? preferredType : type)
-    const i = clamp(Math.round(d / TABLE_STEP), 0, t.length - 1)
-    return t[i]
+    return at(table(type === GASHA ? preferredType : type), d)
   }
 
   const missPrior = prior ? prior.missRate : MISS_DEFAULT
   const misses = rated.filter((r) => Number(r.score) === 0).length
   const missRate = (misses + SHRINK_M * missPrior) / (rated.length + SHRINK_M)
-
-  const usedTypes = typesByUse(rated)
-  const preferredType = usedTypes[0] ?? prior?.preferredType ?? DEFAULT_TYPE
 
   const moveCache = new Map()
   function move(type) {

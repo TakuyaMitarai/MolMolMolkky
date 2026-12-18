@@ -11,10 +11,10 @@
 //
 // Pure functions: no Vue, no store.
 
-import { PIN_SPACING, clusters, centroid, clampToCourt } from './field.js'
+import { PIN_SPACING, clusters, centroid, clampToCourt, canLowFly } from './field.js'
+import { GASHA, LOW_FLY, HIGH_FLY, isFly } from './throwTypes.js'
 
 const TARGET = 50
-const GASHA = 'ガシャ'
 const OWN_THROWS = 3
 const MAX_THROWS = 40
 
@@ -157,10 +157,18 @@ export function throwOnce(s, t, action, skill, rng) {
   return { gain, fallen, won }
 }
 
+// The type a simulated thrower uses. A low 飛ばし needs a clear lane, which is
+// too costly to check on every simulated throw, so its fans fall back to their
+// next most used type.
+function greedyType(skill) {
+  if (skill.preferredType !== LOW_FLY) return skill.preferredType
+  return (skill.usedTypes ?? []).find((t) => t !== LOW_FLY && t !== GASHA) ?? '横投げ'
+}
+
 /** The simple rule every simulated thrower follows after the candidate throw. */
 export function greedyAction(s, t, skill) {
   const need = TARGET - s.scores[t]
-  const type = skill.preferredType
+  const type = greedyType(skill)
   const danger = s.misses[t] >= 2
   let best = 1
   let bestV = -Infinity
@@ -222,20 +230,25 @@ function seedOf(game, field) {
   return h >>> 0
 }
 
-// The two throw types tried on every pin: the player's two most used, with
-// 飛ばし (knock the pin far away) filling in when there are fewer than two.
+// The throw types tried on every pin: the player's two most used (other than
+// ガシャ and the 飛ばし), plus both 飛ばし — 低弾道 and 高弾道.
 export function candidateTypes(skill) {
-  const types = [skill.preferredType, ...(skill.usedTypes ?? [])].filter((t) => t && t !== GASHA)
-  const out = [...new Set(types)].slice(0, 2)
-  if (out.length < 2 && !out.includes('飛ばし')) out.push('飛ばし')
-  return out
+  const types = [skill.preferredType, ...(skill.usedTypes ?? [])].filter((t) => t && t !== GASHA && !isFly(t))
+  return [...new Set(types)].slice(0, 2).concat([LOW_FLY, HIGH_FLY])
 }
 
-/** Candidate throws for the current player: every pin alone (two throw types), plus each tight group as ガシャ. */
+/**
+ * Candidate throws for the current player: every pin alone (each candidate
+ * type), plus each tight group as ガシャ. A 低弾道飛ばし is left out when every
+ * lane to the pin is blocked (see canLowFly); a 高弾道飛ばし needs no lane.
+ */
 export function candidateActions(field, skill) {
   const list = []
   for (const type of candidateTypes(skill)) {
-    for (let n = 1; n <= 12; n++) list.push({ kind: 'single', pins: [n], type })
+    for (let n = 1; n <= 12; n++) {
+      if (type === LOW_FLY && !canLowFly(field, n)) continue
+      list.push({ kind: 'single', pins: [n], type })
+    }
   }
   for (const group of clusters(field)) list.push({ kind: 'cluster', pins: group, type: GASHA })
   return list
@@ -259,6 +272,7 @@ export function recommend({ game, field, skillOf, trials = 300, seed }) {
   const oppBefore = hasOpp ? finishChance(base, opp, skillOf(opp, 0)) : 0
 
   const results = []
+  const typeOrder = candidateTypes(mySkill)
   for (const action of candidateActions(field, mySkill)) {
     let wins = 0
     let finishNow = 0
@@ -327,6 +341,8 @@ export function recommend({ game, field, skillOf, trials = 300, seed }) {
       oppBefore,
       oppAfter: hasOpp ? oppFinish / trials : 0,
       hasOpp,
+      // 0 = the player's most used type; the 飛ばし come after their usual throws
+      typeRank: action.kind === 'cluster' ? 0 : typeOrder.indexOf(action.type),
     })
   }
 
@@ -337,6 +353,28 @@ export function recommend({ game, field, skillOf, trials = 300, seed }) {
   const top = results[0]?.winProb ?? 0
   for (const r of results) r.close = top - r.winProb <= 0.02
   return results
+}
+
+/**
+ * The best `k` different targets, one candidate each. Within a target, a type
+ * the player uses more wins when it is within `tol` of the best — smaller gaps
+ * are simulation noise (300 trials ≈ ±3 points).
+ */
+export function distinctTargets(results, k = 3, tol = 0.03) {
+  const groups = new Map()
+  for (const r of results) {
+    const key = r.action.pins.join(',')
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(r)
+  }
+  const picks = []
+  for (const list of groups.values()) {
+    const best = Math.max(...list.map((r) => r.winProb))
+    const near = list.filter((r) => r.winProb >= best - tol)
+    near.sort((a, b) => a.typeRank - b.typeRank || b.winProb - a.winProb)
+    picks.push(near[0])
+  }
+  return picks.sort((a, b) => b.winProb - a.winProb).slice(0, k)
 }
 
 /** One short line saying why a candidate is good (or risky). */

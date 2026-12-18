@@ -11,6 +11,7 @@
 
 import { uuid, deepClone } from './models.js'
 import { moveOf } from './field.js'
+import { normalizeRecord } from './migrate.js'
 
 const HEADER = [
   'name',
@@ -234,6 +235,8 @@ export function parseCsv(text) {
     if (fallenList) record.fallen = fallenList
     const moveList = decodeMoves(moves)
     if (moveList) record.moves = moveList
+    // older files: 飛ばし → 低弾道飛ばし, success by the current rule (so merges match)
+    normalizeRecord(record)
     user.throwRecords.push(record)
   }
 

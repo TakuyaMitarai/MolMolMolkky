@@ -4,8 +4,11 @@
 // the right as seen by the thrower. Throw records keep these coordinates, and
 // every distance is the straight-line distance between two of these points.
 
+import { GASHA } from './throwTypes.js'
+
 export const ORIGIN = Object.freeze({ x: 0, y: 0 })
 export const PIN_SPACING = 0.06 // skittles touch in the starting rack (≈5.9 cm wide)
+export const PIN_RADIUS = PIN_SPACING / 2
 export const RACK_DISTANCE = 4 // front row of the starting rack, metres from the mölkkaari (our house rule)
 const ROW_STEP = PIN_SPACING * Math.sin(Math.PI / 3) // rows nest like circles
 
@@ -22,8 +25,25 @@ export const SNAP_STEP = 0.1
 // Movement below this is treated as "did not move" (hand placement noise).
 export const MOVE_EPSILON = 0.005
 
-// A rough court for the simulation: anything thrown past it is set at its edge.
-export const COURT = Object.freeze({ minX: -3, maxX: 3, minY: 0.5, maxY: 12 })
+// Where a pin can be put on the map (and how far the map slides):
+// up to 15 m ahead of the mölkkaari and 15 m to each side.
+export const FIELD_LIMIT = Object.freeze({ minX: -15, maxX: 15, minY: 0, maxY: 15 })
+// The simulation keeps pins inside the same area (and not right on the mölkkaari).
+export const COURT = Object.freeze({ minX: FIELD_LIMIT.minX, maxX: FIELD_LIMIT.maxX, minY: 0.5, maxY: FIELD_LIMIT.maxY })
+
+// The mölkkaari is 72 cm long and centred on (0, 0). Everyone is right-handed
+// and holds the stick out to the right, so the centre of the stick is released
+// somewhere between x = -6 cm and x = +47 cm (throws vary within this range).
+export const MOLKKAARI_LENGTH = 0.72
+export const THROW_ZONE = Object.freeze({ minX: -0.06, maxX: 0.47 })
+
+// 低弾道飛ばし: the 22 cm stick skims toward the pin, so its lane is the stick
+// plus 3 cm on each side: 28 cm wide, 14 cm each side of the line. The lane
+// runs on past the target (the stick and the pin keep going), up to 20 m from
+// the release point.
+export const STICK_LENGTH = 0.22
+export const LANE_HALF_WIDTH = STICK_LENGTH / 2 + 0.03
+export const LANE_LENGTH = 20
 
 export const round2 = (v) => Math.round(v * 100) / 100
 export const round1 = (v) => Math.round(v * 10) / 10
@@ -126,13 +146,24 @@ export function buildMoves(before, after, fallen = []) {
 }
 
 /**
+ * Whether a throw counts as a success.
+ *   ガシャ     any pin fell
+ *   otherwise  exactly one pin fell and it is the aimed one — a 一品狙い that
+ *              brought down other pins too is a failure, and so is a single pin
+ *              that was not the one aimed at
+ */
+export function coordSuccess({ aimPins, fallen, score, throwTypeName }) {
+  if (throwTypeName === GASHA) return score > 0
+  return fallen.length === 1 && aimPins.includes(fallen[0])
+}
+
+/**
  * Everything a coordinate-based throw record needs, from the field before and
  * after the throw. `fallen` = the pins that fell (one pin = the score's number).
  */
 export function coordRecordFields({ before, after, aimPins, fallen, score, throwTypeName }) {
   const aim = aimTarget(before, aimPins)
-  const isGasha = throwTypeName === 'ガシャ'
-  const isSuccessful = isGasha ? score > 0 : score > 0 && aimPins.some((n) => fallen.includes(n))
+  const isSuccessful = coordSuccess({ aimPins, fallen, score, throwTypeName })
   return {
     distance: throwDistance(aim),
     distanceSource: 'coord',
@@ -179,6 +210,62 @@ export function clampToCourt(p) {
     x: Math.min(COURT.maxX, Math.max(COURT.minX, p.x)),
     y: Math.min(COURT.maxY, Math.max(COURT.minY, p.y)),
   }
+}
+
+/** Keep a point where pins can be put on the map. */
+export function clampToField(p) {
+  return {
+    x: Math.min(FIELD_LIMIT.maxX, Math.max(FIELD_LIMIT.minX, p.x)),
+    y: Math.min(FIELD_LIMIT.maxY, Math.max(FIELD_LIMIT.minY, p.y)),
+  }
+}
+
+/**
+ * Pins in the way of a 低弾道飛ばし at pin `n` released from (x0, 0). The lane
+ * is 28 cm wide and runs from the release point through the target and on,
+ * 20 m in all — pins in front of, beside and behind the target count. A pin
+ * is in the way when any part of it is inside the lane (its edge within 14 cm
+ * of the line).
+ */
+export function laneBlockers(field, n, x0) {
+  const t = pinOf(field, n)
+  if (!t) return []
+  const dx = t.x - x0
+  const dy = t.y
+  const len = Math.hypot(dx, dy) || 1
+  const ux = dx / len
+  const uy = dy / len
+  const out = []
+  for (const p of field) {
+    if (p.n === n) continue
+    const rx = p.x - x0
+    const ry = p.y
+    const along = rx * ux + ry * uy
+    const across = Math.abs(rx * uy - ry * ux)
+    const overlapsLength = along + PIN_RADIUS > 0 && along - PIN_RADIUS < Math.max(LANE_LENGTH, len + PIN_RADIUS)
+    if (overlapsLength && across - PIN_RADIUS < LANE_HALF_WIDTH) out.push(p.n)
+  }
+  return out
+}
+
+const LANE_STEP_CM = 1
+/**
+ * Where a 低弾道飛ばし at pin `n` can be released: the right-most point of the
+ * throwing zone (1 cm steps) with a clear lane, or null when every lane is
+ * blocked. One clear point is enough — the release point varies anyway.
+ */
+export function lowFlyRelease(field, n) {
+  const steps = Math.round((THROW_ZONE.maxX - THROW_ZONE.minX) * 100 / LANE_STEP_CM)
+  for (let i = 0; i <= steps; i++) {
+    const x0 = round2(THROW_ZONE.maxX - (i * LANE_STEP_CM) / 100)
+    if (laneBlockers(field, n, x0).length === 0) return x0
+  }
+  return null
+}
+
+/** A 低弾道飛ばし can reach pin `n` from somewhere in the throwing zone. */
+export function canLowFly(field, n) {
+  return lowFlyRelease(field, n) !== null
 }
 
 /** The first throw of a game: nobody has thrown yet, the pins still stand in the rack. */

@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { initialField, pinOf } from '../field.js'
-import { buildSkill, defaultHitRate, skillsForGame } from '../skill.js'
-import { recommend, throwOnce, mulberry32 } from '../strategy.js'
+import { buildSkill, defaultHitRate, skillsForGame, targetFell } from '../skill.js'
+import { recommend, throwOnce, mulberry32, candidateActions, candidateTypes, distinctTargets } from '../strategy.js'
+import { LOW_FLY, HIGH_FLY } from '../throwTypes.js'
 import { createTeam, createPlayer, createGameRecord, createThrowRecord, createUser } from '../models.js'
 
 function spread() {
@@ -33,13 +34,43 @@ describe('skill model', () => {
   it('learns how far fallen pins travel from coordinate records', () => {
     const recs = Array.from({ length: 20 }, () =>
       createThrowRecord({
-        throwTypeName: '飛ばし',
+        throwTypeName: LOW_FLY,
         distance: 5,
         score: 9,
         moves: [{ n: 9, kind: 'fallen', from: { x: 0, y: 5 }, to: { x: 0, y: 8 }, distance: 3, along: 3, lateral: 0 }],
       })
     )
-    expect(buildSkill(recs).move('飛ばし').along).toBeGreaterThan(2.5)
+    expect(buildSkill(recs).move(LOW_FLY).along).toBeGreaterThan(2.5)
+  })
+
+  it('counts a 一品狙い that brought down others as a hit (the aimed pin fell), though not a success', () => {
+    const multi = createThrowRecord({
+      throwTypeName: '横投げ',
+      distance: 4,
+      score: 2,
+      isSuccessful: false,
+      distanceSource: 'coord',
+      aim: { pins: [5], x: 0, y: 4 },
+      fallen: [5, 6],
+    })
+    const other = { ...multi, aim: { pins: [12], x: 0, y: 4 }, fallen: [7], score: 7 }
+    expect(targetFell(multi)).toBe(true)
+    expect(targetFell(other)).toBe(false)
+    expect(targetFell({ isSuccessful: true })).toBe(true) // older record without coordinates
+    const sk = buildSkill(Array.from({ length: 30 }, () => ({ ...multi })))
+    expect(sk.hitRate('横投げ', 4)).toBeGreaterThan(0.9)
+  })
+
+  it('rates a type the player never threw by their own level, not by everyone else’s', () => {
+    const everyone = buildSkill(
+      Array.from({ length: 60 }, (_, i) => createThrowRecord({ throwTypeName: i % 2 ? '横投げ' : HIGH_FLY, distance: 5, score: 5, isSuccessful: true }))
+    )
+    const weak = buildSkill(
+      Array.from({ length: 40 }, (_, i) => createThrowRecord({ throwTypeName: '横投げ', distance: 5, score: 5, isSuccessful: i % 2 === 0 })),
+      everyone
+    )
+    expect(weak.hitRate('横投げ', 5)).toBeLessThan(0.7)
+    expect(weak.hitRate(HIGH_FLY, 5)).toBeLessThan(weak.hitRate('横投げ', 5) + 0.05)
   })
 
   it('gives guests the average player', () => {
@@ -91,9 +122,24 @@ describe('recommend', () => {
     const res = recommend({ game: g, field, skillOf, trials: 300 })
     const seven = (type) => res.find((r) => r.action.kind === 'single' && r.action.pins[0] === 7 && r.action.type === type)
     expect(seven('横投げ').oppAfter).toBeLessThan(seven('横投げ').oppBefore)
-    // knocking it far away (飛ばし) cuts the opponent's chance more
-    expect(seven('飛ばし').oppAfter).toBeLessThan(seven('横投げ').oppAfter)
-    expect(seven('飛ばし').reason.kind).toBe('飛ばし')
+    // knocking it far away (低弾道飛ばし) cuts the opponent's chance more
+    expect(seven(LOW_FLY).oppAfter).toBeLessThan(seven('横投げ').oppAfter)
+    expect(seven(LOW_FLY).reason.kind).toBe('飛ばし')
+  })
+
+  it('tries both 飛ばし, but a 低弾道飛ばし only where a lane is clear', () => {
+    expect(candidateTypes(sk)).toEqual(['横投げ', LOW_FLY, HIGH_FLY])
+    const rack = candidateActions(initialField(), sk)
+    expect(rack.some((a) => a.type === LOW_FLY)).toBe(false) // every pin is boxed in at the start
+    expect(rack.filter((a) => a.type === HIGH_FLY)).toHaveLength(12) // a high one needs no lane
+    const open = candidateActions(spread(), sk)
+    expect(open.filter((a) => a.type === LOW_FLY)).toHaveLength(12)
+  })
+
+  it('lists different targets, preferring the usual throw when types are within noise', () => {
+    const r = (pins, type, winProb, typeRank) => ({ action: { kind: 'single', pins, type }, winProb, typeRank })
+    const top = distinctTargets([r([8], HIGH_FLY, 0.3, 2), r([8], '横投げ', 0.28, 0), r([5], '横投げ', 0.25, 0), r([5], LOW_FLY, 0.2, 1), r([3], HIGH_FLY, 0.4, 2), r([3], '横投げ', 0.3, 0)])
+    expect(top.map((c) => `${c.action.pins[0]}${c.action.type}`)).toEqual([`3${HIGH_FLY}`, '8横投げ', '5横投げ'])
   })
 
   it('is stable for the same state and offers a ガシャ for the rack', () => {
