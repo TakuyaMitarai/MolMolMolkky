@@ -3,13 +3,16 @@
 // localStorage, and provides CSV import/export.
 
 import { defineStore } from 'pinia'
+import { markRaw } from 'vue'
+import { buildModels, learnRecord, modelsToCsv, parseModelsCsv } from '../lib/learning.js'
+import { learningPlayers, buildAverageSkill, buildSkill, reachOf } from '../lib/skill.js'
 import { createUser, createGameRecord, defaultThrowTypes, createThrowType } from '../lib/models.js'
 import { migrateAll, ensureThrowTypes, SCHEMA } from '../lib/migrate.js'
 import { coordSuccess } from '../lib/field.js'
 import { getRecommendations } from '../lib/recommendations.js'
 import { resetWithSameTeams } from '../lib/gameEngine.js'
 import { serializeCsv, parseCsv, mergeUsers } from '../lib/csv.js'
-import { loadState, saveState, clearState } from '../lib/persistence.js'
+import { loadState, saveState, clearState, loadModelBase, saveModelBase } from '../lib/persistence.js'
 
 export const useDataStore = defineStore('data', {
   state: () => ({
@@ -24,6 +27,12 @@ export const useDataStore = defineStore('data', {
     // Home-screen switch for the demo (manual mapping + recommendations).
     // Off = the app behaves exactly as before. Saved with the rest of the state.
     demoMode: false,
+    // Learned models (lib/learning.js): rebuilt from the records when first
+    // needed, then taught each new throw. Not saved — they come back from the
+    // records. `modelBase` is a set read from a models CSV to start from.
+    learned: null,
+    learnedVersion: 0,
+    modelBase: null,
   }),
 
   actions: {
@@ -38,6 +47,8 @@ export const useDataStore = defineStore('data', {
         this.throwTypes =
           saved.throwTypes && saved.throwTypes.length ? saved.throwTypes : defaultThrowTypes()
         this.demoMode = !!saved.demoMode
+        const baseCsv = loadModelBase()
+        this.modelBase = baseCsv ? markRaw(parseModelsCsv(baseCsv)) : null
         // older data (once): 飛ばし → 低弾道飛ばし, coordinate records re-checked
         // for success; always: the field before a throw copied onto its record
         const from = saved.schema ?? 1
@@ -56,6 +67,47 @@ export const useDataStore = defineStore('data', {
         schema: SCHEMA,
       })
     },
+    // ----- learned models -----
+    ensureModels() {
+      if (!this.learned) this.rebuildModels()
+      return this.learned
+    },
+    // replay every record (after the imported base, if any)
+    rebuildModels() {
+      this.learned = markRaw(buildModels(learningPlayers(this.users), this.modelBase))
+      this.learnedVersion += 1
+    },
+    // records changed in a way one more step cannot follow (undo, edit, import)
+    invalidateModels() {
+      if (this.learned) this.rebuildModels()
+    },
+    // a new throw: one more step for the models it touches
+    teachModels(user, record) {
+      if (!this.learned) return
+      const sk = buildSkill(user.throwRecords, buildAverageSkill(this.users))
+      if (learnRecord(this.learned, user.name, record, reachOf(sk))) {
+        this.learned.records += 1
+        this.learnedVersion += 1
+      }
+    },
+    exportModelsCsv() {
+      return modelsToCsv(this.ensureModels())
+    },
+    // returns false when the file holds no models
+    importModelsCsv(text) {
+      const base = parseModelsCsv(text)
+      if (!base) return false
+      this.modelBase = markRaw(base)
+      saveModelBase(text)
+      this.rebuildModels()
+      return true
+    },
+    clearModelBase() {
+      this.modelBase = null
+      saveModelBase(null)
+      this.invalidateModels()
+    },
+
     setDemoMode(on) {
       this.demoMode = !!on
       this.persist()
@@ -66,6 +118,7 @@ export const useDataStore = defineStore('data', {
       this.gameHistory = []
       this.throwTypes = defaultThrowTypes()
       clearState()
+      this.invalidateModels()
     },
 
     // ----- users -----
@@ -83,6 +136,7 @@ export const useDataStore = defineStore('data', {
     deleteUser(user) {
       this.users = this.users.filter((u) => u.id !== user.id)
       this.persist()
+      this.invalidateModels()
     },
     userByName(name) {
       return this.users.find((u) => u.name === name)
@@ -94,6 +148,7 @@ export const useDataStore = defineStore('data', {
       if (i >= 0) {
         this.users[i].throwRecords.push(record)
         this.persist()
+        this.teachModels(this.users[i], record)
       }
     },
     // Remove a stats record by its id (used when an undo reverts a throw).
@@ -102,6 +157,7 @@ export const useDataStore = defineStore('data', {
       if (i < 0) return
       this.users[i].throwRecords = this.users[i].throwRecords.filter((r) => r.id !== recordId)
       this.persist()
+      this.invalidateModels()
     },
     // Overwrite a stats record's score (and details when provided). Used when a
     // turn is edited and when an edit is undone (reconcileStats 'update' op).
@@ -132,6 +188,7 @@ export const useDataStore = defineStore('data', {
         if (details) details.isSuccessful = rec.isSuccessful
       }
       this.persist()
+      this.invalidateModels()
     },
 
     // ----- game -----
@@ -203,12 +260,14 @@ export const useDataStore = defineStore('data', {
       const { users, stats } = mergeUsers(this.users, imported)
       this.users = users
       this.persist()
+      this.invalidateModels()
       return stats
     },
     // Replace all users with the CSV contents (kept for an explicit overwrite).
     replaceFromCsv(text) {
       this.users = parseCsv(text)
       this.persist()
+      this.invalidateModels()
       return this.users.length
     },
   },

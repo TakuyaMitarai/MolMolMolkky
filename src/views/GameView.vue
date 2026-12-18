@@ -116,7 +116,18 @@ const currentPlayer = computed(() => {
 })
 // ----- demo computeds -----
 const showField = computed(() => demoOn.value && boardTab.value === 'field' && !game.value?.isFinished)
-const skills = computed(() => (demoOn.value && game.value ? skillsForGame(game.value, store.users) : null))
+// learned models (built from the records the first time the demo needs them)
+watch(
+  demoOn,
+  (on) => {
+    if (on) store.ensureModels()
+  },
+  { immediate: true }
+)
+const skills = computed(() => {
+  store.learnedVersion // a new throw taught the models
+  return demoOn.value && game.value ? skillsForGame(game.value, store.users, store.learned) : null
+})
 // Candidate throws ranked by win probability (simplified L3 Monte Carlo).
 // the first throw of a game is always a break (ガシャ): no prediction for it
 const opening = computed(() => isOpeningThrow(game.value))

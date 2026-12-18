@@ -6,6 +6,7 @@ import PageHeader from '../components/PageHeader.vue'
 import { groupRecordsByGame } from '../lib/gameStats.js'
 import ThrowChart from '../components/ThrowChart.vue'
 import AppIcon from '../components/AppIcon.vue'
+import ModelReport from '../components/ModelReport.vue'
 
 const router = useRouter()
 const store = useDataStore()
@@ -13,7 +14,7 @@ const store = useDataStore()
 const selectedUserId = ref(store.users[0]?.id ?? null)
 const throwTypeName = ref(store.throwTypes[0]?.name ?? '横投げ')
 const dateFilter = ref('all') // 'all' | 'today'
-const tab = ref('overall') // 'overall' = これまでの統計 | 'games' = 対戦ごとの成功率
+const tab = ref('overall') // 'overall' = これまでの統計 | 'games' = 対戦ごとの成功率 | 'model' = 学習モデルの成績
 
 const selectedUser = computed(() => store.users.find((u) => u.id === selectedUserId.value) || null)
 
@@ -110,9 +111,20 @@ function goBack() {
           >
             対戦ごとの成功率
           </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="tab === 'model'"
+            :class="['seg-btn', { on: tab === 'model' }]"
+            @click="tab = 'model'"
+          >
+            モデル
+          </button>
         </div>
 
-        <section class="group">
+        <ModelReport v-if="tab === 'model'" />
+
+        <section v-if="tab !== 'model'" class="group">
           <h2 class="label">プレイヤー</h2>
           <div class="chips" role="radiogroup" aria-label="プレイヤー">
             <button
@@ -153,7 +165,7 @@ function goBack() {
           </div>
         </section>
 
-        <div v-if="!selectedUser" class="empty">
+        <div v-if="tab !== 'model' && !selectedUser" class="empty">
           <strong>プレイヤーを選んでください</strong>
           上の名前をタップすると成績を表示します。
         </div>
@@ -246,7 +258,7 @@ function goBack() {
         </template>
 
         <!-- ===== これまでの統計 ===== -->
-        <template v-else>
+        <template v-else-if="tab === 'overall'">
           <section class="group">
             <h2 class="label">投げ方</h2>
             <div class="chips" role="radiogroup" aria-label="投げ方">

@@ -20,6 +20,7 @@
 
 import { GASHA, LOW_FLY, HIGH_FLY, isRated } from './throwTypes.js'
 import { collateralOf } from './physics.js'
+import { modelsFor } from './learning.js'
 
 const SHRINK_M = 10
 const MOVE_K = 5
@@ -43,6 +44,7 @@ const TYPE_MOVE_DEFAULT = {
 }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
+let skillIds = 0 // each skill model gets an id (the simulation caches per thrower)
 
 /**
  * Whether the aimed pin fell, whatever else fell with it. Not used for the hit
@@ -192,7 +194,7 @@ export function buildSkill(records = [], prior = null) {
   for (const r of recs) if (r.throwTypeName !== GASHA) counts.set(r.throwTypeName, (counts.get(r.throwTypeName) ?? 0) + 1)
   const usage = { counts, total: [...counts.values()].reduce((a, b) => a + b, 0) }
 
-  return { hitRate, missRate, crowdBase, preferredType, usedTypes, move, gashaMean, count, usage, total: recs.length }
+  return { uid: ++skillIds, hitRate, missRate, crowdBase, preferredType, usedTypes, move, gashaMean, count, usage, total: recs.length }
 }
 
 /** The average player: everyone's records pooled (used for guests and as the prior). */
@@ -200,15 +202,37 @@ export function buildAverageSkill(users = []) {
   return buildSkill(users.flatMap((u) => u.throwRecords ?? []))
 }
 
-/** Skill model per player of a game (player id → model). Guests get the average player. */
-export function skillsForGame(game, users = []) {
+/**
+ * Skill model per player of a game (player id → model). Guests get the average
+ * player. With learned models (`modelSet`, lib/learning.js) each player also
+ * gets theirs as `learned` — their own once they have 20 一品狙い of a type.
+ */
+export function skillsForGame(game, users = [], modelSet = null) {
   const average = buildAverageSkill(users)
+  average.learned = modelsFor(modelSet, null)
   const map = new Map()
   for (const team of game?.teams ?? []) {
     for (const p of team.players) {
       const user = p.user ? users.find((u) => u.id === p.user.id || u.name === p.user.name) : null
-      map.set(p.id, user ? buildSkill(user.throwRecords, average) : average)
+      if (!user) {
+        map.set(p.id, average)
+        continue
+      }
+      const sk = buildSkill(user.throwRecords, average)
+      sk.learned = modelsFor(modelSet, user.name)
+      map.set(p.id, sk)
     }
   }
   return { average, byPlayer: map }
+}
+
+/** Reach (stand-in) of a player, as the learned 一品狙い models start from it. */
+export function reachOf(skill) {
+  return (type, d) => Math.min(0.97, skill.hitRate(type, d) / (1 - skill.crowdBase))
+}
+
+/** The players as the learning replays them: [{ name, records, reachOf }]. */
+export function learningPlayers(users = []) {
+  const average = buildAverageSkill(users)
+  return users.map((u) => ({ name: u.name, records: u.throwRecords ?? [], reachOf: reachOf(buildSkill(u.throwRecords, average)) }))
 }
