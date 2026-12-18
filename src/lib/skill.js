@@ -19,6 +19,7 @@
 // distance picked by hand in older versions — both are just `record.distance`.
 
 import { GASHA, LOW_FLY, HIGH_FLY, isRated } from './throwTypes.js'
+import { collateralOf } from './physics.js'
 
 const SHRINK_M = 10
 const MOVE_K = 5
@@ -26,6 +27,9 @@ const KERNEL_SD = 0.6 // m
 const TABLE_STEP = 0.1 // m
 const TABLE_MAX = 15 // m
 const MISS_DEFAULT = 0.12
+// how crowded the pins a player aimed at were, on average (chance that others
+// fall with the aimed pin) — when nothing is known yet
+const CROWD_DEFAULT = 0.15
 const GASHA_DEFAULT_MEAN = 4
 const DEFAULT_TYPE = '横投げ'
 
@@ -137,6 +141,13 @@ export function buildSkill(records = [], prior = null) {
     return at(table(type === GASHA ? preferredType : type), d)
   }
 
+  // How crowded this player's targets were: their success rate was measured on
+  // such pins, so reach = success ÷ (1 − this). Taken from the field before each
+  // 一品狙い (fieldBefore), pulled toward everyone's value while there are few.
+  const crowds = rated.filter((r) => Array.isArray(r.fieldBefore) && r.aim?.pins?.length === 1).map((r) => collateralOf(r.fieldBefore, r.aim.pins[0]))
+  const crowdPrior = prior ? prior.crowdBase : CROWD_DEFAULT
+  const crowdBase = (crowds.reduce((a, b) => a + b, 0) + SHRINK_M * crowdPrior) / (crowds.length + SHRINK_M)
+
   const missPrior = prior ? prior.missRate : MISS_DEFAULT
   const misses = rated.filter((r) => Number(r.score) === 0).length
   const missRate = (misses + SHRINK_M * missPrior) / (rated.length + SHRINK_M)
@@ -181,7 +192,7 @@ export function buildSkill(records = [], prior = null) {
   for (const r of recs) if (r.throwTypeName !== GASHA) counts.set(r.throwTypeName, (counts.get(r.throwTypeName) ?? 0) + 1)
   const usage = { counts, total: [...counts.values()].reduce((a, b) => a + b, 0) }
 
-  return { hitRate, missRate, preferredType, usedTypes, move, gashaMean, count, usage, total: recs.length }
+  return { hitRate, missRate, crowdBase, preferredType, usedTypes, move, gashaMean, count, usage, total: recs.length }
 }
 
 /** The average player: everyone's records pooled (used for guests and as the prior). */

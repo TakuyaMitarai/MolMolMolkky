@@ -14,9 +14,11 @@
 // One throw (methodology: §8 of the requirements; stand-in values until the
 // learned models exist):
 //   一品狙い at pin n   1 = P(only n falls) + P(the failures)
-//     P(only n falls)  the player's success rate at that distance, moved up for a
-//                      pin with nothing around it and down for a crowded one
-//                      (compared with the average pin of the current field)
+//     reach            P(n falls at all) = the player's success rate at that
+//                      distance ÷ (1 − how crowded their targets usually were);
+//                      it does not depend on this field, so a crowded pin can
+//                      still be missed
+//     P(only n falls)  reach × (1 − chance that others fall with n here)
 //     failures         n falls and takes others with it (spreading), or n stays
 //                      up: a near miss knocks a pin close by, or nothing falls
 //   複数ピン at pin n   reach n (not a 0) → n falls and the fall spreads
@@ -55,9 +57,6 @@ function gauss(rng) {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v)
 }
 
-const logit = (p) => Math.log(p / (1 - p))
-const sigmoid = (z) => 1 / (1 + Math.exp(-z))
-const clampP = (p) => clamp(p, 0.01, 0.99)
 
 /** Chance that pin j falls because pin i fell (stand-in for the spreading model). */
 function spread(s, i, j, ux, uy) {
@@ -90,30 +89,27 @@ export function collateralAny(s, n) {
   return 1 - keep
 }
 
-// Per pin, cached on the state until pins move: c[n] = collateral of pin n,
-// k[n] = logit(1 − c[n]) − logit(1 − average c) (how much easier than the
-// field's average pin a clean hit on n is).
+// collateral of every pin, cached on the state until pins move
 function collateralTable(s) {
   if (!s.coll) {
     const c = new Float64Array(13)
-    const k = new Float64Array(13)
-    let sum = 0
-    for (let n = 1; n <= 12; n++) {
-      c[n] = collateralAny(s, n)
-      sum += c[n]
-    }
-    const kbar = logit(clampP(1 - sum / 12))
-    for (let n = 1; n <= 12; n++) k[n] = logit(clampP(1 - c[n])) - kbar
-    s.coll = { c, k }
+    for (let n = 1; n <= 12; n++) c[n] = collateralAny(s, n)
+    s.coll = { c }
   }
   return s.coll
 }
 
+const MAX_REACH = 0.97 // nobody reaches the pin every time
+
+/** P(pin n falls at all) for this player: their success rate over how crowded their targets usually were. */
+function reachChance(s, n, type, skill) {
+  const p = skill.hitRate(type, Math.hypot(s.xs[n], s.ys[n]))
+  return Math.min(MAX_REACH, p / (1 - (skill.crowdBase ?? 0.15)))
+}
+
 /** P(only pin n falls) for a 一品狙い — the number the greedy rule and the horizon use. */
 function cleanChance(s, n, type, skill) {
-  const { c, k } = collateralTable(s)
-  const p = skill.hitRate(type, Math.hypot(s.xs[n], s.ys[n]))
-  return Math.min(sigmoid(logit(clampP(p)) + k[n]), 1 - c[n])
+  return reachChance(s, n, type, skill) * (1 - collateralTable(s).c[n])
 }
 
 /**
@@ -124,9 +120,8 @@ function cleanChance(s, n, type, skill) {
  */
 export function singleChances(s, n, type, skill) {
   const c = collateralTable(s).c[n]
-  const clean = cleanChance(s, n, type, skill)
-  const reach = Math.min(1, clean / Math.max(0.01, 1 - c))
-  return { clean, reach, collateral: c }
+  const reach = reachChance(s, n, type, skill)
+  return { clean: reach * (1 - c), reach, collateral: c }
 }
 
 function hasNear(s, n) {
@@ -414,6 +409,8 @@ export function recommend({ game, field, skillOf, trials = 200, seed, usage = nu
     let oppFinish = 0
     let gainSum = 0
     let countSum = 0
+    // what the candidate throw itself does: only the aimed pin / it and others / other pins only / nothing
+    const tally = { only: 0, multi: 0, other: 0, zero: 0, multiPins: 0 }
     for (let i = 0; i < trials; i++) {
       const s = cloneState(base)
       const thrown = new Array(s.out.length).fill(0)
@@ -422,6 +419,14 @@ export function recommend({ game, field, skillOf, trials = 200, seed, usage = nu
       thrown[cur] = 1
       gainSum += first.gain
       countSum += first.fallen.length
+      const f = first.fallen
+      const aimed = action.pins[0]
+      if (!f.length) tally.zero += 1
+      else if (f.length === 1 && f[0] === aimed) tally.only += 1
+      else if (f.includes(aimed)) {
+        tally.multi += 1
+        tally.multiPins += f.length
+      } else tally.other += 1
       if (first.won) {
         wins += 1
         finishNow += 1
@@ -466,6 +471,13 @@ export function recommend({ game, field, skillOf, trials = 200, seed, usage = nu
       winProb: wins / trials,
       pHit: ch.clean, // P(only the aimed pin falls)
       collateral: ch.collateral,
+      outcome: {
+        only: tally.only / trials,
+        multi: tally.multi / trials,
+        other: tally.other / trials,
+        zero: tally.zero / trials,
+        multiPins: tally.multi ? tally.multiPins / tally.multi : 0,
+      },
       expCount: countSum / trials,
       avgGain: gainSum / trials,
       crowded: action.kind === 'single' && ch.collateral >= 0.3,
@@ -488,15 +500,16 @@ export function recommend({ game, field, skillOf, trials = 200, seed, usage = nu
 }
 
 /**
- * The best `k` different targets, one candidate each. Within a target, a type
- * the player uses more wins when it is within `tol` of the best — smaller gaps
+ * The best `k` different pins, one candidate each (一品狙い and 複数ピン at the
+ * same pin are the same throw at it). Within a pin, a type the player uses
+ * more wins when it is within `tol` of the best — smaller gaps
  * are noise (every candidate is played with the same random numbers, so gaps
  * this small rarely mean anything).
  */
 export function distinctTargets(results, k = 3, tol = 0.03) {
   const groups = new Map()
   for (const r of results) {
-    const key = `${r.action.kind}:${r.action.pins.join(',')}`
+    const key = r.action.pins.join(',')
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(r)
   }
@@ -504,33 +517,47 @@ export function distinctTargets(results, k = 3, tol = 0.03) {
   for (const list of groups.values()) {
     const best = Math.max(...list.map((r) => r.winProb))
     const near = list.filter((r) => r.winProb >= best - tol)
-    near.sort((a, b) => a.typeRank - b.typeRank || b.winProb - a.winProb)
+    // name the throw by what it usually does: 一品狙い when the pin mostly falls alone
+    const fits = (r) => (r.outcome ? (r.action.kind === 'single') === (r.outcome.only >= r.outcome.multi + r.outcome.other) : true)
+    near.sort((a, b) => fits(b) - fits(a) || a.typeRank - b.typeRank || b.winProb - a.winProb)
     picks.push(near[0])
   }
   return picks.sort((a, b) => b.winProb - a.winProb).slice(0, k)
 }
 
-/** One short line saying why a candidate is good (or risky). */
+/**
+ * What the throw itself does, in one line: how often only the aimed pin falls
+ * (its number in points), several fall, and nothing falls.
+ */
+export function outcomeText(r) {
+  const n = r.action.pins[0]
+  const o = r.outcome
+  if (!o) return ''
+  const several = o.multi + o.other
+  const one = (v) => Math.round(v * 10) / 10
+  const parts = [`${n}だけ${pct(o.only)}%`]
+  if (several >= 0.01) parts.push(`複数${pct(several)}%${o.multiPins ? `（平均${one(o.multiPins)}本）` : ''}`)
+  parts.push(`0点${pct(o.zero)}%`)
+  return parts.join('・')
+}
+
+/** One short line saying why a candidate is good (or risky), then what the throw does. */
 export function reasonFor(r, myScore, danger = false) {
   const a = r.action
-  const one = (v) => Math.round(v * 10) / 10
-  if (a.kind === 'multi') {
-    return { kind: '複数', text: `当てて平均${one(r.expCount)}本。平均 +${one(r.avgGain)}点` }
-  }
   const n = a.pins[0]
   const after = myScore + n
-  if (after === TARGET) return { kind: '上がり', text: `これで50点。成功率 ${pct(r.pHit)}%` }
-  if (after > TARGET && !r.crowded) return { kind: '超過', text: `${after}点になり25点に戻る危険` }
+  const what = outcomeText(r)
+  const lead = (kind, text) => ({ kind, text: what ? `${text}。${what}` : text })
+  if (a.kind === 'multi') return { kind: '複数', text: what }
+  if (after === TARGET) return lead('上がり', 'これで50点')
+  if (after > TARGET && !r.crowded) return lead('超過', `${after}点で25点に戻る危険`)
   if (r.hasOpp && r.oppBefore - r.oppAfter >= 0.08) {
-    return { kind: '飛ばし', text: `相手の上がり目 ${pct(r.oppBefore)}% → ${pct(r.oppAfter)}%` }
+    return lead('飛ばし', `相手の上がり目 ${pct(r.oppBefore)}%→${pct(r.oppAfter)}%`)
   }
-  if (danger) return { kind: '安全策', text: `失投2回。成功率 ${pct(r.pHit)}% の手` }
-  if (r.crowded) {
-    return { kind: '崩し', text: `巻き込み${pct(r.collateral)}%。平均 +${one(r.avgGain)}点` }
-  }
+  if (danger) return lead('安全策', '失投2回')
   const rest = TARGET - after
-  if (rest <= 12) return { kind: '準備', text: `+${n}点で残り${rest}点。次で上がれる形` }
-  return { kind: '加点', text: `+${n}点。成功率 ${pct(r.pHit)}%` }
+  if (rest <= 12 && !r.crowded) return lead('準備', `+${n}点で残り${rest}点`)
+  return { kind: r.crowded ? '崩し' : '加点', text: what }
 }
 
 /** Label for a candidate's target: "9番" or "3・4・10". */

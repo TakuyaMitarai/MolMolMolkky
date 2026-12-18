@@ -10,8 +10,12 @@
 // same scale — e.g. 15 m ahead and 15 m to each side — so a pin can be put
 // wherever it landed. Dragging a pin to the edge slides the map along with it.
 //
+// Picking: `selected` pins are drawn filled (the pins chosen as fallen), `ring`
+// pins get a ring (a candidate's target); a tap on a pin emits pick.
+//
 // Editing (`editable`): pins listed in `movable` can be dragged straight away;
-// a tap on empty ground moves the `active` pin there. Emits
+// a tap on empty ground moves the `active` pin there. When `fallen` is given,
+// only fallen pins are tinted — other movable pins keep their plain look. Emits
 //   pick({ n })          a pin was tapped
 //   place({ n, x, y })   a pin was dragged (n) or the ground was tapped (n = null)
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
@@ -21,7 +25,10 @@ import { PIN_SPACING, MOLKKAARI_LENGTH, THROW_ZONE } from '../lib/field.js'
 const props = defineProps({
   pins: { type: Array, required: true }, // [{ n, x, y }]
   view: { type: Object, required: true }, // base viewport { minX, maxX, minY, maxY } (m)
-  highlight: { type: Array, default: () => [] }, // drawn solid navy (a target)
+  highlight: { type: Array, default: () => [] }, // drawn solid navy with a ring (a target)
+  selected: { type: Array, default: () => [] }, // drawn solid navy (picked)
+  ring: { type: Array, default: () => [] }, // a ring only (a candidate's target)
+  minPinPx: { type: Number, default: 9 }, // smallest pin radius on screen (bigger to tap)
   fallen: { type: Array, default: () => [] }, // drawn sky (the pins that fell)
   active: { type: Number, default: null },
   movable: { type: Array, default: () => [] },
@@ -101,7 +108,7 @@ const curCenter = () => ({ x: eff.value.minX + eff.value.w / 2, y: eff.value.min
 const k = computed(() => eff.value.w / widthPx.value) // metres per CSS pixel
 
 // pin size follows the zoom: about half the rack spacing, 9–22 px
-const rPx = computed(() => Math.min(22, Math.max(9, (0.48 * PIN_SPACING) / k.value)))
+const rPx = computed(() => Math.min(22, Math.max(props.minPinPx, (0.48 * PIN_SPACING) / k.value)))
 const r = computed(() => rPx.value * k.value)
 const font = computed(() => Math.max(10, rPx.value * 0.95) * k.value)
 const small = computed(() => 10.5 * k.value)
@@ -171,10 +178,12 @@ const grid = computed(() => {
 const fmtX = (x) => (Math.abs(x) < 1e-6 ? '0' : `${x > 0 ? '右' : '左'}${fmt(Math.abs(x))} m`)
 
 const hiSet = computed(() => new Set(props.highlight))
+const selSet = computed(() => new Set(props.selected))
+const ringSet = computed(() => new Set([...props.ring, ...props.highlight]))
 const fallenSet = computed(() => new Set(props.fallen))
 const movableSet = computed(() => new Set(props.movable))
 const ordered = computed(() => {
-  const rank = (p) => (p.n === props.active ? 4 : hiSet.value.has(p.n) ? 3 : movableSet.value.has(p.n) ? 2 : fallenSet.value.has(p.n) ? 1 : 0)
+  const rank = (p) => (p.n === props.active ? 4 : hiSet.value.has(p.n) || selSet.value.has(p.n) ? 3 : movableSet.value.has(p.n) ? 2 : fallenSet.value.has(p.n) ? 1 : 0)
   return [...props.pins].sort((a, b) => rank(a) - rank(b) || a.n - b.n)
 })
 const shownMoves = computed(() => props.moves.filter((m) => Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y) > 0.02))
@@ -375,9 +384,17 @@ const fmt = (v) => (Math.round(v * 10) / 10).toString()
       <g
         v-for="p in ordered"
         :key="p.n"
-        :class="['pin', { hi: hiSet.has(p.n), fallen: fallenSet.has(p.n), movable: editable && movableSet.has(p.n), locked: editable && !movableSet.has(p.n) }]"
+        :class="[
+          'pin',
+          {
+            hi: hiSet.has(p.n) || selSet.has(p.n),
+            fallen: fallenSet.has(p.n),
+            movable: editable && movableSet.has(p.n) && (!fallenSet.size || fallenSet.has(p.n)),
+            locked: editable && !movableSet.has(p.n),
+          },
+        ]"
       >
-        <circle v-if="hiSet.has(p.n)" :cx="p.x" :cy="-p.y" :r="r + 3.5 * k" class="ring" :stroke-width="1.6 * k" />
+        <circle v-if="ringSet.has(p.n)" :cx="p.x" :cy="-p.y" :r="r + 3.5 * k" class="ring" :stroke-width="1.6 * k" />
         <circle
           v-if="p.n === active"
           :cx="p.x"

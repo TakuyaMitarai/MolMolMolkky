@@ -25,6 +25,16 @@ export function throwDirection(tx, ty) {
   return { ux: dx / len, uy: dy / len }
 }
 
+/** Chance that at least one other pin falls when pin n of `field` ([{n,x,y}]) falls. */
+export function collateralOf(field, n) {
+  const t = field.find((p) => p.n === n)
+  if (!t) return 0
+  const { ux, uy } = throwDirection(t.x, t.y)
+  let keep = 1
+  for (const p of field) if (p.n !== n) keep *= 1 - spreadPrior(p.x - t.x, p.y - t.y, ux, uy)
+  return 1 - keep
+}
+
 /**
  * How well the offset (dx, dy) from a pin lines up with the throw direction:
  * +1 straight ahead (farther along the throw), 0 beside, -1 behind.

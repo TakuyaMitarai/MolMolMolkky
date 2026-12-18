@@ -1,13 +1,11 @@
 <script setup>
-// Demo: the field before a throw — candidate throws ranked by win rate, to
-// compare (tap one to see its target on the map), and the map itself.
+// Demo: candidate throws ranked by win rate, to compare. Tapping one rings
+// its target on the map in the dock (emits `target` with its pins).
 // The list shows three different targets, each with its best throw type.
 // The aim is not chosen here: it is asked after the pins are entered.
 // The first throw of a game is always a break (ガシャ), so no candidates then.
 import { computed, ref, watch } from 'vue'
-import FieldMap from './FieldMap.vue'
 import AppIcon from './AppIcon.vue'
-import { fitView } from '../lib/field.js'
 import { actionLabel, distinctTargets } from '../lib/strategy.js'
 
 const props = defineProps({
@@ -15,7 +13,7 @@ const props = defineProps({
   candidates: { type: Array, required: true }, // from recommend()
   opening: { type: Boolean, default: false },
 })
-const emit = defineEmits(['adjust'])
+const emit = defineEmits(['adjust', 'target'])
 
 // three different targets, each with its best throw type — the player's usual
 // one when another type is only within noise of it
@@ -25,16 +23,8 @@ watch(
   () => props.candidates,
   () => (viewing.value = 0)
 )
-const target = computed(() => top.value[viewing.value]?.action.pins ?? [])
-
-// margins grow with the spread so the outer pins are never cut off
-const view = computed(() => {
-  const xs = props.field.map((p) => p.x)
-  const ys = props.field.map((p) => p.y)
-  const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys))
-  const m = 0.15 + 0.09 * span
-  return fitView(props.field, { left: m, right: m, back: m, front: m * 1.2, minW: 0.55, aspect: 0.62 })
-})
+const target = computed(() => (props.opening ? [] : top.value[viewing.value]?.action.pins ?? []))
+watch(target, (pins) => emit('target', pins), { immediate: true })
 
 const pct = (p) => `${Math.round(p * 100)}`
 </script>
@@ -50,7 +40,7 @@ const pct = (p) => `${Math.round(p * 100)}`
     <template v-else>
       <header class="fc-head">
         <h3>候補</h3>
-        <span class="fc-sub">勝率の高い順。タップで地図に表示</span>
+        <span class="fc-sub">勝率の高い順。タップで下の地図に印</span>
       </header>
       <ol v-if="top.length" class="cands">
         <li v-for="(c, i) in top" :key="c.action.kind + c.action.type + c.action.pins.join('-')">
@@ -73,8 +63,6 @@ const pct = (p) => `${Math.round(p * 100)}`
       </ol>
       <p v-else class="hint">候補を計算しています</p>
     </template>
-
-    <FieldMap :pins="field" :view="view" :highlight="opening ? [] : target" label="フィールドの地図" />
 
     <button class="adjust" @click="emit('adjust')">
       <AppIcon name="pencil" :size="16" />ピンの位置を直す

@@ -21,7 +21,8 @@ import TeamOrderModal from '../components/TeamOrderModal.vue'
 import EditTurnModal from '../components/EditTurnModal.vue'
 import DemoFieldPanel from '../components/DemoFieldPanel.vue'
 import DemoMappingSheet from '../components/DemoMappingSheet.vue'
-import { initialField, cloneField, coordRecordFields, isOpeningThrow } from '../lib/field.js'
+import FieldMap from '../components/FieldMap.vue'
+import { initialField, cloneField, coordRecordFields, isOpeningThrow, fitView } from '../lib/field.js'
 import { recommend } from '../lib/strategy.js'
 import { skillsForGame } from '../lib/skill.js'
 
@@ -55,7 +56,18 @@ const boardMid = ref(null)
 // ----- demo (manual mapping + recommendations), switched on from home -----
 const demoOn = computed(() => store.demoMode)
 const boardTab = ref('field') // 'field' | 'board'
-const demoSelected = ref([]) // pins picked on the rack before 決定
+const demoSelected = ref([]) // pins picked on the map before 決定
+const demoTarget = ref([]) // the candidate being looked at (ringed on the map)
+// the pick map: all pins with room around them; margins grow with the spread
+const pickView = computed(() => {
+  const f = game.value?.field
+  if (!f?.length) return null
+  const xs = f.map((p) => p.x)
+  const ys = f.map((p) => p.y)
+  const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys))
+  const m = 0.12 + 0.08 * span
+  return fitView(f, { left: m, right: m, back: m, front: m, minW: 0.6, aspect: 0.6 })
+})
 const showMapping = ref(false)
 const mappingMode = ref('throw') // 'throw' | 'miss' | 'adjust'
 const ALL_PINS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
@@ -659,6 +671,7 @@ function openStats() {
         :candidates="demoCandidates"
         :opening="opening"
         @adjust="openAdjust"
+        @target="(pins) => (demoTarget = pins)"
       />
 
       <!-- scoreboard -->
@@ -736,7 +749,37 @@ function openStats() {
           </p>
           <button class="btn btn-primary pick-ok" :disabled="!demoSelected.length" @click="decideDemo">決定</button>
         </div>
-        <div class="rack">
+        <!-- demo: the pins are picked on the map, where they really stand -->
+        <template v-if="demoOn && game.field && pickView">
+          <FieldMap
+            class="pick-map"
+            :pins="game.field"
+            :view="pickView"
+            :selected="demoSelected"
+            :ring="showField ? demoTarget : []"
+            :min-pin-px="13"
+            label="倒れたピンを選ぶ地図"
+            @pick="({ n }) => toggleDemoPin(n)"
+          />
+          <div class="pick-foot">
+            <label :class="['switch', { disabled: !currentPlayer?.user }]">
+              <input
+                v-model="showDetails"
+                type="checkbox"
+                role="switch"
+                :disabled="!currentPlayer?.user"
+                @change="onSwitchToggle"
+              />
+              <span class="track" aria-hidden="true"><span class="thumb" /></span>
+              <span class="switch-text">
+                <strong>記録</strong>
+                <small>{{ currentPlayer?.user ? '座標から自動' : '登録者のみ' }}</small>
+              </span>
+            </label>
+            <button class="miss-btn" @click="pressScore(0)">失投</button>
+          </div>
+        </template>
+        <div v-else class="rack">
           <button
             v-for="k in rackKeys"
             :key="k.n"
@@ -1364,9 +1407,18 @@ function openStats() {
   min-height: 44px;
   padding: 0 22px;
 }
-.rack .pin-key.chosen {
-  background: var(--navy);
-  color: var(--white);
+.pick-map {
+  margin-bottom: 8px;
+}
+.pick-foot .switch,
+.pick-foot .miss-btn {
+  min-height: 40px;
+}
+.pick-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 /* ----- score pad ----- */

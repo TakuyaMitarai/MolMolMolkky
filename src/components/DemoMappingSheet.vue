@@ -62,7 +62,9 @@ const firstStep = props.mode === 'adjust' ? 'place' : props.mode === 'miss' ? 'm
 const step = ref(firstStep)
 
 const pins = ref(cloneField(props.field))
-const movable = props.mode === 'adjust' ? ALL : [...props.selected]
+// adjust: every pin. One pin down: only that pin. Several down: every pin —
+// the ones still standing may have been pushed (they keep their plain colour)
+const movable = props.mode === 'adjust' || multi ? ALL : [...props.selected]
 const active = ref(props.mode === 'adjust' ? null : movable[0] ?? null)
 const view = fitView(props.field, { left: 0.9, right: 0.9, back: 0.5, front: 2.2, minW: 2.4, aspect: 1.05 })
 // the map can slide over the whole area where pins may be put (a little margin to see the edge)
@@ -265,7 +267,7 @@ const fmt2 = (v) => v.toFixed(2)
       <div class="group">
         <p class="how">
           <template v-if="mode === 'adjust'">直したいピンをドラッグします。タップしたピンは、地図をタップした場所へも動かせます。</template>
-          <template v-else-if="movable.length > 1">色の付いたピンをそのままドラッグして、立て直した位置に置きます。地図をタップすると、最後に触ったピンがそこへ動きます。</template>
+          <template v-else-if="movable.length > 1">色の付いたピン（倒れたピン）をそのままドラッグして、立て直した位置に置きます。倒れずに押されて動いたピンも、そのままドラッグして直せます。地図をタップすると、最後に触ったピンがそこへ動きます。</template>
           <template v-else>{{ movable[0] }}番をドラッグするか、地図をタップした場所へ置きます。</template>
           10 cm 単位で吸着します。地図は何もないところをスライドすると 15 m 先・左右 15 m まで動き、ピンを端まで運ぶと地図も一緒に動きます。
         </p>
