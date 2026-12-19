@@ -107,6 +107,16 @@ function firstClass(action, fallen) {
 }
 const emptyBy = () => ({ single: 0, spread: 0, stray: 0, zero: 0 })
 
+// A 1本狙い whose wins come mostly from knocking two pins or more is not a
+// 1本狙い at heart: it is left out of the candidates (a throw meant to knock
+// several pins is suggested as a k本狙い, with its own model). Decided by where
+// the wins come from, not by the throw's own chances: a rare clean hit that
+// wins keeps the 1本狙い in. With no wins either way, by the chances.
+function spreadsForWins(by, outcome) {
+  if (by.single > 0 || by.spread > 0) return by.spread > by.single
+  return outcome.spread > outcome.success
+}
+
 function newNode(team, teams) {
   return { team, N: 0, W: new Float64Array(teams), actions: null, prior: null, children: [] }
 }
@@ -154,7 +164,7 @@ function deepActions(s, t, skill) {
  * Returns { step(n), results(), iterations, total, done }.
  */
 export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERATIONS, seed, usage = null, minData = SHOW_AT }) {
-  const empty = { step() {}, results: () => [], iterations: 0, total: 0, done: true, excluded: 0 }
+  const empty = { step() {}, results: () => [], iterations: 0, total: 0, done: true, excluded: 0, hidden: 0 }
   if (!game || game.isFinished || !field?.length) return empty
   const cur = game.currentTeamIndex
   const base = makeState(game, field)
@@ -230,6 +240,17 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       },
     }
   })
+  // leave out the 1本狙い that win mostly by knocking several pins (spreadsForWins)
+  let hidden = 0
+  for (let a = actions.length - 1; a >= 0; a--) {
+    if (actions[a].kind !== 'multi' && spreadsForWins(first[a].by, first[a].outcome)) {
+      actions.splice(a, 1)
+      first.splice(a, 1)
+      hidden += 1
+    }
+  }
+  if (!actions.length) return { ...empty, excluded: offered.length - enough.length, hidden }
+
   const root = newNode(cur, T)
   root.actions = actions
   root.prior = softmax(
@@ -339,9 +360,10 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
   function checkClear() {
     let best = -1
     let bq = -1
+    const shown = (a) => actions[a].kind === 'multi' || !root.children[a]?.by || !spreadsForWins(root.children[a].by, first[a].outcome)
     for (let a = 0; a < actions.length; a++) {
       const ch = root.children[a]
-      if (!ch || ch.N < MIN_VISITS) continue
+      if (!ch || ch.N < MIN_VISITS || !shown(a)) continue
       const q = ch.W[cur] / ch.N
       if (q > bq) {
         bq = q
@@ -356,7 +378,7 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       // the same target with another type may stay close (the usual type is shown then)
       if (actions[a].pins.join(',') === bestKey) continue
       const ch = root.children[a]
-      if (!ch || ch.N < MIN_VISITS) continue // rarely tried: its prior already put it well behind
+      if (!ch || ch.N < MIN_VISITS || !shown(a)) continue // rarely tried: its prior already put it well behind
       const q = ch.W[cur] / ch.N
       if (bq - q < CLEAR_SE * Math.hypot(bse, se(q, ch.N))) return false
     }
@@ -366,9 +388,10 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
   // ----- the answer -----
   const myScore = base.scores[cur]
   const danger = base.misses[cur] >= 2
+  let lastHidden = 0
   function results() {
     const minVisits = Math.max(MIN_VISITS, Math.round(done * 0.002))
-    const out = actions.map((action, a) => {
+    let out = actions.map((action, a) => {
       const ch = root.children[a]
       const visits = ch ? ch.N : 0
       const f = first[a]
@@ -376,22 +399,16 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       const c = multi ? multiChances(base, action.pins, action.type, mySkill) : singleChances(base, action.pins[0], action.type, mySkill)
       const dist = multi ? c.g.d : Math.hypot(base.xs[action.pins[0]], base.ys[action.pins[0]])
       const winProb = visits ? ch.W[cur] / visits : f.value
-      // where the wins come from: the aimed pin alone, or two pins or more —
-      // a 1本狙い whose wins come mostly from several pins is shown as
-      // 「n番起点の複数ピン狙い」, otherwise 「n番単品狙い」 (the throw's own
-      // chances do not decide it: a rare clean hit can still be what wins)
+      // where the wins come from: the aimed pin alone, or two pins or more
+      // (a 1本狙い that wins mostly by several pins is left out below)
       const by = visits && ch.by ? ch.by : f.by
       const nBy = visits && ch.by ? visits : FIRST_DRAWS
       const winFrom = { single: by.single / nBy, spread: by.spread / nBy }
-      let style = null
-      if (!multi) {
-        if (winFrom.single > 0 || winFrom.spread > 0) style = winFrom.spread > winFrom.single ? 'spread' : 'single'
-        else style = f.outcome.spread > f.outcome.success ? 'spread' : 'single'
-      }
+      const spreads = !multi && spreadsForWins(by, f.outcome)
       return {
+        spreads,
         dataCount: dataOf(action),
         action,
-        style,
         winFrom,
         visits,
         searched: visits >= minVisits,
@@ -412,6 +429,9 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
         typeRank: typeOrder.indexOf(action.type),
       }
     })
+    // a 1本狙い that wins mostly by knocking several pins is not suggested
+    lastHidden = out.filter((r) => r.spreads).length
+    out = out.filter((r) => !r.spreads)
     // throws the search tried enough come first, by win rate; the rest by their rough value
     out.sort((x, y) => y.searched - x.searched || y.winProb - x.winProb)
     for (const r of out) r.reason = reasonFor(r, myScore, danger)
@@ -434,6 +454,10 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
     },
     total: iterations,
     excluded: offered.length - enough.length, // left out for too little data
+    /** 1本狙い left out because they win mostly by knocking several pins */
+    get hidden() {
+      return hidden + lastHidden
+    },
     /** stopped because the best throw was already clear */
     get clear() {
       return clear

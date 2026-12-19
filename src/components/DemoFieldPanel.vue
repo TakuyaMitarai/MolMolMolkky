@@ -13,7 +13,7 @@ import { SHOW_AT } from '../lib/learning.js'
 const props = defineProps({
   field: { type: Array, required: true },
   candidates: { type: Array, required: true }, // from the search (lib/mcts.js), best first
-  progress: { type: Object, default: null }, // { id, iterations, total, done, clear, excluded }
+  progress: { type: Object, default: null }, // { id, iterations, total, done, clear, excluded, hidden }
   opening: { type: Boolean, default: false },
 })
 const emit = defineEmits(['target'])
@@ -65,7 +65,7 @@ const pct = (p) => `${Math.round(p * 100)}`
             <span class="c-rank num">{{ i + 1 }}</span>
             <span class="c-main">
               <span class="c-aim">
-                <b>{{ actionLabel(c.action, c.style) }}</b>
+                <b>{{ actionLabel(c.action) }}</b>
                 <span class="c-type">{{ c.action.type }}</span>
                 <span v-if="i > 0 && c.close" class="tag outline">ほぼ同じ</span>
               </span>
@@ -78,6 +78,9 @@ const pct = (p) => `${Math.round(p * 100)}`
           </button>
         </li>
       </ol>
+      <p v-else-if="none && progress?.hidden" class="hint">
+        単品で狙える的がありません<template v-if="progress?.excluded">（記録{{ SHOW_AT }}件未満の投げ方は除外）</template>
+      </p>
       <p v-else-if="none" class="hint">
         候補に出せる投げ方がまだありません（記録{{ SHOW_AT }}件から）
       </p>

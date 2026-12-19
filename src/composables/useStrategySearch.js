@@ -21,7 +21,7 @@ export function useStrategySearch() {
       const m = e.data
       if (m.type !== 'progress' || m.id !== reqId) return
       results.value = m.results
-      progress.value = { id: m.id, iterations: m.iterations, total: m.total, done: m.done, clear: m.clear, excluded: m.excluded }
+      progress.value = { id: m.id, iterations: m.iterations, total: m.total, done: m.done, clear: m.clear, excluded: m.excluded, hidden: m.hidden }
     }
     worker.onerror = () => {
       worker?.terminate()
@@ -68,7 +68,7 @@ export function useStrategySearch() {
       if (id !== reqId) return
       search.step(FALLBACK_SLICE)
       results.value = search.results()
-      progress.value = { id, iterations: search.iterations, total: search.total, done: search.done, clear: search.clear, excluded: search.excluded }
+      progress.value = { id, iterations: search.iterations, total: search.total, done: search.done, clear: search.clear, excluded: search.excluded, hidden: search.hidden }
       if (!search.done) localTimer = setTimeout(slice, 0)
     }
     localTimer = setTimeout(slice, 0)

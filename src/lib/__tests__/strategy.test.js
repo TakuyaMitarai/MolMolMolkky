@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { initialField, pinOf } from '../field.js'
 import { buildSkill, defaultHitRate, skillsForGame, targetFell } from '../skill.js'
-import { throwOnce, mulberry32, candidateActions, candidateTypes, distinctTargets } from '../strategy.js'
+import { throwOnce, mulberry32, candidateActions, candidateTypes, distinctTargets, makeState, singleChances, actionLabel } from '../strategy.js'
 import { recommend, createSearch } from '../mcts.js'
 import { buildFlights } from '../flight.js'
 import { LOW_FLY, HIGH_FLY } from '../throwTypes.js'
@@ -187,8 +187,8 @@ describe('recommend', () => {
     const lone = spread().map((p) => (p.n === 9 ? { n: 9, x: 0, y: 5 } : { ...p, y: p.y + 3 }))
     const crowded = lone.map((p) => (p.n === 10 ? { n: 10, x: 0, y: 5.07 } : p)) // 10 right behind 9
     const g = duel(20, 20)
-    const r = (field) => recommend({ game: g, field, skillOf, iterations: 50, minData: 0 }).find((c) => c.action.kind === 'single' && c.action.pins[0] === 9 && c.action.type === '横投げ')
-    expect(r(crowded).pHit).toBeLessThan(r(lone).pHit - 0.2)
+    const r = (field) => singleChances(makeState(g, field), 9, '横投げ', sk)
+    expect(r(crowded).clean).toBeLessThan(r(lone).clean - 0.2)
     expect(r(crowded).collateral).toBeGreaterThan(0.5)
   })
 
@@ -278,28 +278,30 @@ describe('recommend', () => {
   })
 })
 
-describe('how a 1本狙い is labelled: 単品狙い or 起点の複数ピン狙い', () => {
+describe('a 1本狙い that wins mostly by knocking several pins is not suggested', () => {
   const sk = buildSkill([])
   const skillOf = () => sk
   // a tight cluster (1 and 2 in front, 10 and 4 behind them, 6 behind 4) and the rest apart
   const P = { 1: [-0.03, 4.0], 2: [0.029, 4.0], 10: [0, 4.051], 4: [0.059, 4.051], 6: [0.088, 4.102], 5: [-0.224, 4.177], 3: [-0.196, 4.22],
     11: [-1.26, 5.7], 7: [-0.64, 5.44], 8: [0.31, 5.75], 9: [0.59, 4.95], 12: [1.61, 5.05] }
   const field = Object.entries(P).map(([n, [x, y]]) => ({ n: +n, x, y }))
-  const pick = (res, n) => res.find((r) => r.action.kind === 'single' && r.action.pins[0] === n && r.action.type === '横投げ')
+  const singles = (res, n) => res.filter((r) => r.action.kind === 'single' && r.action.pins[0] === n)
 
-  it('a pin in the cluster wins by knocking several pins: 起点の複数ピン狙い', () => {
-    const res = recommend({ game: duel(23, 24), field, skillOf, iterations: 1500, minData: 0 })
-    const four = pick(res, 4)
-    expect(four.style).toBe('spread')
-    expect(four.winFrom.spread).toBeGreaterThan(four.winFrom.single)
-    expect(four.reason.text).not.toContain('50点')
+  it('pins inside the cluster are left out; the cluster is suggested as k本狙い', () => {
+    const search = createSearch({ game: duel(23, 24), field, skillOf, iterations: 1500, minData: 0 })
+    while (!search.done) search.step(500)
+    const res = search.results()
+    for (const n of [10, 4]) expect(singles(res, n)).toEqual([])
+    expect(search.hidden).toBeGreaterThan(0)
+    expect(res.some((r) => r.action.kind === 'multi')).toBe(true)
+    expect(res.every((r) => r.action.kind === 'multi' || r.winFrom.single >= r.winFrom.spread)).toBe(true)
   })
 
-  it('an isolated pin that finishes the game is a 単品狙い even when its own chance is small', () => {
-    // 12 is far and alone: 12だけ is what wins at 38
+  it('an isolated pin that finishes the game stays, labelled 単品狙い', () => {
     const res = recommend({ game: duel(38, 30), field, skillOf, iterations: 1500, minData: 0 })
-    const twelve = pick(res, 12)
-    expect(twelve.style).toBe('single')
+    const twelve = singles(res, 12).find((r) => r.action.type === '横投げ')
+    expect(twelve).toBeTruthy()
     expect(twelve.winFrom.single).toBeGreaterThan(twelve.winFrom.spread)
+    expect(actionLabel(twelve.action)).toBe('12番単品狙い')
   })
 })

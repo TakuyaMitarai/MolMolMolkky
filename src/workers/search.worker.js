@@ -60,6 +60,7 @@ self.onmessage = async (e) => {
         done: search.done,
         clear: search.clear ?? false,
         excluded: search.excluded ?? 0, // throws left out for too little data
+        hidden: search.hidden ?? 0, // 1本狙い left out: they win mostly by knocking several pins
       })
     }
     if (search.done) return

@@ -643,8 +643,6 @@ export function reasonFor(r, myScore, danger = false) {
     if (myScore + a.pins.length === TARGET) return lead('上がり', `${a.pins.length}本で50点`)
     return { kind: '複数', text: what, plain: `${a.pins.length}本をまとめて倒す` }
   }
-  // 「n番起点の複数ピン狙い」: what n alone would score is beside the point
-  if (r.style === 'spread') return { kind: '崩し', text: what, plain: '周りも倒して点を取る' }
   if (after === TARGET) return lead('上がり', 'これで50点')
   if (after > TARGET && !r.crowded) return lead('超過', `${after}点で25点に戻る危険`)
   if (r.hasOpp && r.oppBefore - r.oppAfter >= 0.08) {
@@ -662,11 +660,11 @@ export function aimLabel(pins) {
 }
 
 /**
- * Label for a candidate: a 1本狙い is 「9番単品狙い」, or 「9番起点の複数ピン狙い」
- * when its wins come mostly from knocking several pins (style 'spread', from the
- * search); a k本狙い is 「3本狙い（2・3・5）」.
+ * Label for a candidate: 「9番単品狙い」 (1本狙い) or 「3本狙い（2・3・5）」 (k本狙い).
+ * A 1本狙い that wins mostly by knocking several pins is not a candidate at all
+ * (lib/mcts.js): a throw meant for several pins is suggested as a k本狙い.
  */
-export function actionLabel(action, style = 'single') {
+export function actionLabel(action) {
   if (action.kind === 'multi') return `${action.pins.length}本狙い（${action.pins.join('・')}）`
-  return style === 'spread' ? `${action.pins[0]}番起点の複数ピン狙い` : `${action.pins[0]}番単品狙い`
+  return `${action.pins[0]}番単品狙い`
 }
