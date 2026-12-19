@@ -629,20 +629,22 @@ export function reasonFor(r, myScore, danger = false) {
   const n = a.pins[0]
   const after = myScore + n
   const what = outcomeText(r)
-  const lead = (kind, text) => ({ kind, text: what ? `${text}。${what}` : text })
+  // text: with the probabilities; plain: the same reason without any number of
+  // percent (shown while the model has too little data)
+  const lead = (kind, text, plain = text) => ({ kind, text: what ? `${text}。${what}` : text, plain })
   if (a.kind === 'multi') {
     if (myScore + a.pins.length === TARGET) return lead('上がり', `${a.pins.length}本で50点`)
-    return { kind: '複数', text: what }
+    return { kind: '複数', text: what, plain: `${a.pins.length}本をまとめて倒す` }
   }
   if (after === TARGET) return lead('上がり', 'これで50点')
   if (after > TARGET && !r.crowded) return lead('超過', `${after}点で25点に戻る危険`)
   if (r.hasOpp && r.oppBefore - r.oppAfter >= 0.08) {
-    return lead('飛ばし', `相手の上がり目 ${pct(r.oppBefore)}%→${pct(r.oppAfter)}%`)
+    return lead('飛ばし', `相手の上がり目 ${pct(r.oppBefore)}%→${pct(r.oppAfter)}%`, '相手の上がりピンを遠ざける')
   }
   if (danger) return lead('安全策', '失投2回')
   const rest = TARGET - after
   if (rest <= 12 && !r.crowded) return lead('準備', `+${n}点で残り${rest}点`)
-  return { kind: r.crowded ? '崩し' : '加点', text: what }
+  return { kind: r.crowded ? '崩し' : '加点', text: what, plain: r.crowded ? '周りも倒して点を取る' : `+${n}点` }
 }
 
 /** Label for a candidate's target: "9番" or "3・4・10". */

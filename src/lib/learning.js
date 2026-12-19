@@ -39,6 +39,7 @@ import { RELEASE_REF, spreadPrior } from './physics.js'
 import { GASHA } from './throwTypes.js'
 
 export const SWITCH_AT = 20 // throws of an aim kind and type before a person gets their own model
+export const SHOW_AT = 50 // a model's data before its probabilities are shown (it learns from the first throw)
 const HALF_LIFE = 100 // person models: a throw 100 throws ago counts half
 const LAMBDA = 4 // prior strength (toward the stand-in)
 const LAMBDA3 = 10 // the 3-class models: one surprising throw should not move them far

@@ -8,7 +8,7 @@
 // the turns of their last game. Anything still unmatched (practice records
 // from the 投擲記録 screen, or older games) goes into one "other" group.
 
-import { isRated } from './throwTypes.js'
+import { isRated, aimSize } from './throwTypes.js'
 
 export const GASHA = 'ガシャ'
 
@@ -32,6 +32,25 @@ export function indexTurnsByRecord(games) {
   return map
 }
 
+/**
+ * 複数ピン狙い by how many pins were aimed at (ガシャ counts as a 12本狙い):
+ * [{ k, total, success, rate }] for k = 2…12, every k (zeros where none).
+ * Success = exactly k pins fell.
+ */
+export function bySize(records) {
+  const rows = new Map()
+  for (let k = 2; k <= 12; k++) rows.set(k, { k, total: 0, success: 0, rate: 0 })
+  for (const r of records) {
+    const k = aimSize(r)
+    if (!k || k < 2) continue
+    const row = rows.get(k)
+    row.total += 1
+    if (r.isSuccessful) row.success += 1
+  }
+  for (const row of rows.values()) row.rate = pct(row.success, row.total)
+  return [...rows.values()]
+}
+
 /** Summary of a set of records: success rate (ガシャ excluded) and per throw type. */
 export function summarizeRecords(records, typeOrder = []) {
   const byType = new Map()
@@ -48,8 +67,10 @@ export function summarizeRecords(records, typeOrder = []) {
     .map(([name, rs]) => {
       const total = rs.length
       if (name === GASHA) {
-        const pins = rs.reduce((sum, r) => sum + (Number(r.score) || 0), 0)
-        return { name, isGasha: true, total, avgPins: Math.round((pins / total) * 10) / 10, records: rs }
+        // ガシャ = a 12本狙い: success when all 12 fell; the average count is shown too
+        const pins = rs.reduce((sum, r) => sum + (Array.isArray(r.fallen) ? r.fallen.length : Number(r.score) || 0), 0)
+        const success = rs.filter((r) => r.isSuccessful).length
+        return { name, isGasha: true, total, success, rate: pct(success, total), avgPins: Math.round((pins / total) * 10) / 10, records: rs }
       }
       // 複数ピン throws are counted but have no success
       const ratedRs = rs.filter(isRated)

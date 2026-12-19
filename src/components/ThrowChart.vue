@@ -1,28 +1,41 @@
 <script setup>
 // Charts for one set of records of one throw type: the pin-count histogram
-// for ガシャ, success rate by distance for everything else. Used by both
+// for ガシャ (with its 12本狙い success), success rate by distance for 1本狙い,
+// and success by how many pins were aimed at for 複数ピン狙い. Used by both
 // statistics tabs ("これまでの統計" and the expandable rows of
 // "対戦ごとの成功率"). `flat` drops the card frame when nested in a card.
+// mode 'sizes': only the 複数ピン狙い chart (for records of every type; ガシャ
+// counts as the 12本狙い).
 import { computed } from 'vue'
 import { distanceBin } from '../lib/field.js'
-import { isRated } from '../lib/throwTypes.js'
+import { isRated, aimSize } from '../lib/throwTypes.js'
+import { bySize } from '../lib/gameStats.js'
 
 const props = defineProps({
   records: { type: Array, required: true },
-  throwTypeName: { type: String, required: true },
+  throwTypeName: { type: String, default: '' },
   flat: { type: Boolean, default: false },
+  mode: { type: String, default: 'type' }, // 'type' | 'sizes'
 })
 
 const isGasha = computed(() => props.throwTypeName === 'ガシャ')
 
-// Gasha: pin-count histogram 0..12
+// Gasha: pin-count histogram 0..12 (a manual record knows only its score, the count)
+const pinsOf = (r) => (Array.isArray(r.fallen) ? r.fallen.length : Number(r.score) || 0)
 const scoreData = computed(() => {
   const data = {}
   for (let s = 0; s <= 12; s++) data[s] = 0
-  for (const r of props.records) data[r.score] = (data[r.score] ?? 0) + 1
+  for (const r of props.records) data[pinsOf(r)] = (data[pinsOf(r)] ?? 0) + 1
   const max = Math.max(1, ...Object.values(data))
-  return { data, max, total: props.records.length }
+  const success = props.records.filter((r) => r.isSuccessful).length
+  const total = props.records.length
+  return { data, max, total, success, rate: total ? Math.round((success / total) * 100) : 0 }
 })
+
+// 複数ピン狙い (and ガシャ = 12本狙い): success rate by how many pins were aimed at
+const sizeRows = computed(() => bySize(props.records))
+const sizeTotal = computed(() => sizeRows.value.reduce((n, r) => n + r.total, 0))
+const showSizes = computed(() => props.mode === 'sizes' || (!isGasha.value && props.records.some((r) => (aimSize(r) ?? 0) >= 2)))
 
 // Non-gasha: success rate per distance. The 4–12m axis is always drawn in
 // full so a distance keeps its position whether or not it has data yet.
@@ -60,10 +73,12 @@ const BAR_AREA = 104 // px, must match .plot height below
 
 <template>
   <!-- gasha: how many pins fell -->
-  <section v-if="isGasha" :class="['chart-card', { card: !flat, flat }]">
+  <section v-if="mode === 'type' && isGasha" :class="['chart-card', { card: !flat, flat }]">
     <header class="chart-head">
       <h3>倒したピン数の回数</h3>
-      <p class="num">全{{ scoreData.total }}投</p>
+      <p class="num">
+        全{{ scoreData.total }}投。12本狙いとして、12本すべて倒れたのが {{ scoreData.success }}回（{{ scoreData.rate }}%）
+      </p>
     </header>
     <div v-if="!scoreData.total" class="no-data">この条件の記録はまだありません</div>
     <div v-else class="chart" role="img" :aria-label="`ガシャ投げで倒したピン数ごとの回数。全${scoreData.total}投`">
@@ -89,8 +104,8 @@ const BAR_AREA = 104 // px, must match .plot height below
     </div>
   </section>
 
-  <!-- other throws: success rate by distance -->
-  <section v-else :class="['chart-card', { card: !flat, flat }]">
+  <!-- 1本狙い: success rate by distance -->
+  <section v-else-if="mode === 'type'" :class="['chart-card', { card: !flat, flat }]">
     <header class="chart-head">
       <h3>距離ごとの成功率</h3>
       <p class="num">
@@ -121,6 +136,39 @@ const BAR_AREA = 104 // px, must match .plot height below
       <p class="axis-title">距離（m）と投数。棒の上の数字は成功率（%）</p>
     </div>
   </section>
+
+  <!-- 複数ピン狙い: success rate by how many pins were aimed at -->
+  <section v-if="showSizes" :class="['chart-card', 'sizes', { card: !flat, flat }]">
+    <header class="chart-head">
+      <h3>{{ mode === 'sizes' ? '本数ごとの成功率（複数ピン狙い・全投げ方）' : '本数ごとの成功率（複数ピン狙い）' }}</h3>
+      <p class="num">
+        {{ sizeTotal }}投。ちょうど狙った本数が倒れたら成功<template v-if="mode === 'sizes'">。12本はガシャ（12本狙いとして数えます）</template>
+      </p>
+    </header>
+    <div v-if="!sizeTotal" class="no-data">この条件の記録はまだありません</div>
+    <div v-else class="chart with-gutter" role="img" aria-label="狙った本数ごとの成功率">
+      <div class="plot rate">
+        <span class="grid g100"><em class="num">100%</em></span>
+        <span class="grid g50"><em class="num">50%</em></span>
+        <div
+          v-for="row in sizeRows"
+          :key="row.k"
+          class="col"
+          :title="`${row.k}本狙い: ${row.total ? row.rate + '%（' + row.success + '/' + row.total + '）' : '記録なし'}`"
+        >
+          <span v-if="row.total" class="val num">{{ row.rate }}</span>
+          <span class="bar" :class="{ zero: !row.total || !row.rate }" :style="{ height: (row.rate / 100) * BAR_AREA + 'px' }" />
+        </div>
+      </div>
+      <div class="axis">
+        <span v-for="row in sizeRows" :key="row.k" class="tick num">
+          {{ row.k }}
+          <small>{{ row.total ? row.total + '投' : '' }}</small>
+        </span>
+      </div>
+      <p class="axis-title">狙った本数と投数（12本＝ガシャ）。棒の上の数字は成功率（%）</p>
+    </div>
+  </section>
 </template>
 
 <style scoped>
@@ -129,6 +177,12 @@ const BAR_AREA = 104 // px, must match .plot height below
 }
 .chart-card.flat {
   padding: 4px 0 0;
+}
+.chart-card.card.sizes {
+  margin-top: 12px;
+}
+.chart-card.flat.sizes {
+  margin-top: 14px;
 }
 .chart-head {
   display: flex;

@@ -3,8 +3,13 @@
 // position at (0, 0), +y away from the thrower).
 //
 // Zoom: the +/− buttons, a two-finger pinch or the mouse wheel; drag on empty
-// ground to pan once zoomed in. Pins grow with the zoom (up to their real
-// spacing) so they stay readable without covering each other more than needed.
+// ground to pan once zoomed in. Pins are drawn to scale (a skittle is 59 mm
+// across); zoomed out they never get smaller than `minPinPx` on screen, so they
+// stay easy to tap, and from the zoom where the real size is bigger they are
+// exactly to scale.
+//
+// `rays` draws a straight line from the throwing position (0, 0) to each of
+// those pins (the pins picked as fallen, or the aimed pins).
 //
 // `bounds` (metres) lets the map slide beyond the pins from the start, at the
 // same scale — e.g. 15 m ahead and 15 m to each side — so a pin can be put
@@ -15,12 +20,14 @@
 //
 // Editing (`editable`): pins listed in `movable` can be dragged straight away;
 // a tap on empty ground moves the `active` pin there. When `fallen` is given,
-// only fallen pins are tinted — other movable pins keep their plain look. Emits
+// only fallen pins are tinted — other movable pins keep their plain look.
+// While dragging, the position is sent at most once per animation frame (the
+// parent slides the pin there without passing through other pins). Emits
 //   pick({ n })          a pin was tapped
 //   place({ n, x, y })   a pin was dragged (n) or the ground was tapped (n = null)
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
-import { PIN_SPACING, MOLKKAARI_LENGTH, THROW_ZONE } from '../lib/field.js'
+import { PIN_RADIUS, MOLKKAARI_LENGTH, THROW_ZONE } from '../lib/field.js'
 
 const props = defineProps({
   pins: { type: Array, required: true }, // [{ n, x, y }]
@@ -28,6 +35,7 @@ const props = defineProps({
   highlight: { type: Array, default: () => [] }, // drawn solid navy with a ring (a target)
   selected: { type: Array, default: () => [] }, // drawn solid navy (picked)
   ring: { type: Array, default: () => [] }, // a ring only (a candidate's target)
+  rays: { type: Array, default: () => [] }, // a line from the throwing position to each of these pins
   minPinPx: { type: Number, default: 9 }, // smallest pin radius on screen (bigger to tap)
   fallen: { type: Array, default: () => [] }, // drawn sky (the pins that fell)
   active: { type: Number, default: null },
@@ -107,10 +115,10 @@ const viewBox = computed(() => `${eff.value.minX} ${-eff.value.maxY} ${eff.value
 const curCenter = () => ({ x: eff.value.minX + eff.value.w / 2, y: eff.value.minY + eff.value.h / 2 })
 const k = computed(() => eff.value.w / widthPx.value) // metres per CSS pixel
 
-// pin size follows the zoom: about half the rack spacing, 9–22 px
-const rPx = computed(() => Math.min(22, Math.max(props.minPinPx, (0.48 * PIN_SPACING) / k.value)))
+// pins to scale (59 mm), but never smaller than minPinPx on screen
+const rPx = computed(() => Math.max(props.minPinPx, PIN_RADIUS / k.value))
 const r = computed(() => rPx.value * k.value)
-const font = computed(() => Math.max(10, rPx.value * 0.95) * k.value)
+const font = computed(() => Math.min(40, Math.max(10, rPx.value * 0.95)) * k.value)
 const small = computed(() => 10.5 * k.value)
 
 /** Zoom to `z`, keeping the ground point under the screen fraction (fx, fy) in place. */
@@ -187,6 +195,17 @@ const ordered = computed(() => {
   return [...props.pins].sort((a, b) => rank(a) - rank(b) || a.n - b.n)
 })
 const shownMoves = computed(() => props.moves.filter((m) => Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y) > 0.02))
+// lines from the throwing position, ending at the pin's edge
+const rayLines = computed(() =>
+  props.rays
+    .map((n) => props.pins.find((p) => p.n === n))
+    .filter(Boolean)
+    .map((p) => {
+      const d = Math.hypot(p.x, p.y) || 1
+      const stop = Math.max(0, d - r.value)
+      return { n: p.n, x: (p.x / d) * stop, y: (p.y / d) * stop }
+    })
+)
 
 // ----- pointers: drag a pin, pan, pinch, tap -----
 const pointers = new Map()
@@ -216,17 +235,21 @@ function edgeVelocity(x, y) {
   const bottom = f(rect.bottom - y)
   return { vx: right - left, vy: top - bottom } // top of the map = farther away (+y)
 }
+// one frame of a drag: slide the map if the finger is at its edge, then send
+// where the pin should go (once per frame, however many pointer events came)
 function edgeTick() {
   edgeRaf = 0
-  if (!gesture || gesture.mode !== 'pin' || !lastClient || !canPan.value) return
-  const { vx, vy } = edgeVelocity(lastClient.x, lastClient.y)
-  if (!vx && !vy) return
-  const step = 8 * k.value
-  const c = curCenter()
-  center.value = clampCenter({ x: c.x + vx * step, y: c.y + vy * step }, zoom.value)
+  if (!gesture || gesture.mode !== 'pin' || !lastClient) return
+  const { vx, vy } = canPan.value ? edgeVelocity(lastClient.x, lastClient.y) : { vx: 0, vy: 0 }
+  if (vx || vy) {
+    const step = 8 * k.value
+    const c = curCenter()
+    center.value = clampCenter({ x: c.x + vx * step, y: c.y + vy * step }, zoom.value)
+  }
   const pt = toWorld(lastClient.x, lastClient.y)
   emit('place', { n: gesture.n, x: pt.x, y: pt.y })
-  edgeRaf = requestAnimationFrame(edgeTick)
+  // keep going while the map is sliding; otherwise wait for the next pointer move
+  if (vx || vy) edgeRaf = requestAnimationFrame(edgeTick)
 }
 function stopEdge() {
   if (edgeRaf) cancelAnimationFrame(edgeRaf)
@@ -282,9 +305,7 @@ function onMove(e) {
     if (!gesture.moved && Math.hypot(dx, dy) < 4) return
     gesture.moved = true
     lastClient = { x: e.clientX, y: e.clientY }
-    const pt = toWorld(e.clientX, e.clientY)
-    emit('place', { n: gesture.n, x: pt.x, y: pt.y })
-    if (!edgeRaf && canPan.value) edgeRaf = requestAnimationFrame(edgeTick)
+    if (!edgeRaf) edgeRaf = requestAnimationFrame(edgeTick)
   } else if (gesture.mode === 'tap' && Math.hypot(dx, dy) > 6 && canPan.value) {
     gesture.mode = 'pan'
   }
@@ -295,6 +316,11 @@ function onMove(e) {
 }
 function onUp(e) {
   pointers.delete(e.pointerId)
+  // the last position of a drag is never dropped
+  if (gesture?.mode === 'pin' && gesture.moved && lastClient) {
+    const pt = toWorld(lastClient.x, lastClient.y)
+    emit('place', { n: gesture.n, x: pt.x, y: pt.y })
+  }
   stopEdge()
   if (!gesture) return
   if (gesture.mode === 'pinch') {
@@ -357,6 +383,19 @@ const fmt = (v) => (Math.round(v * 10) / 10).toString()
       <g class="kaari">
         <rect :x="-MOLKKAARI_LENGTH / 2" :y="-0.03" :width="MOLKKAARI_LENGTH" :height="0.06" class="plank" :stroke-width="1 * k" />
         <line :x1="THROW_ZONE.minX" :x2="THROW_ZONE.maxX" :y1="0" :y2="0" class="zone" :stroke-width="3 * k" />
+      </g>
+
+      <g class="rays">
+        <line
+          v-for="l in rayLines"
+          :key="'r' + l.n"
+          :x1="0"
+          :y1="0"
+          :x2="l.x"
+          :y2="-l.y"
+          class="ray"
+          :stroke-width="1.4 * k"
+        />
       </g>
 
       <g class="moves">
@@ -461,6 +500,11 @@ const fmt = (v) => (Math.round(v * 10) / 10).toString()
 .zone {
   stroke: var(--navy);
   stroke-linecap: round;
+}
+.ray {
+  stroke: var(--navy);
+  stroke-linecap: round;
+  opacity: 0.55;
 }
 .ghost {
   fill: none;

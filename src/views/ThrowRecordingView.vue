@@ -45,7 +45,7 @@ function addRecord() {
     throwTypeName: throwTypeName.value,
     distance: distance.value,
     score: isGasha.value ? score.value : 1,
-    isSuccessful: isGasha.value ? true : isSuccessful.value,
+    isSuccessful: isGasha.value ? score.value === 12 : isSuccessful.value, // ガシャ = 12本狙い
     notes: null,
   })
   store.addThrowRecord(user, record)

@@ -31,7 +31,8 @@ function details() {
   return {
     throwTypeName: throwTypeName.value,
     distance: distance.value,
-    isSuccessful: isMiss.value ? false : isSuccessful.value,
+    // ガシャ is a 12本狙い: a success only when all 12 fell
+    isSuccessful: isMiss.value ? false : isGasha.value ? props.score === 12 : isSuccessful.value,
     notes: notes.value.trim() || null,
   }
 }
@@ -90,7 +91,7 @@ function details() {
 
     <p v-else-if="isGasha" class="note">
       <strong>ガシャ投げ</strong>
-      倒したピンは{{ score }}本。距離の記録は不要です。
+      倒したピンは{{ score }}本。12本狙いとして、12本すべて倒れたら成功に数えます。距離の記録は不要です。
     </p>
 
     <template v-else>

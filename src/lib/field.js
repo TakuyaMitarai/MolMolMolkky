@@ -7,8 +7,9 @@
 import { GASHA, AIM_MULTI, AIM_BREAK, AIM_SINGLE } from './throwTypes.js'
 
 export const ORIGIN = Object.freeze({ x: 0, y: 0 })
-export const PIN_SPACING = 0.06 // skittles touch in the starting rack (≈5.9 cm wide)
-export const PIN_RADIUS = PIN_SPACING / 2
+export const PIN_DIAMETER = 0.059 // a Mölkky skittle is 59 mm across
+export const PIN_SPACING = PIN_DIAMETER // skittles touch in the starting rack
+export const PIN_RADIUS = PIN_DIAMETER / 2
 export const RACK_DISTANCE = 4 // front row of the starting rack, metres from the mölkkaari (our house rule)
 const ROW_STEP = PIN_SPACING * Math.sin(Math.PI / 3) // rows nest like circles
 
@@ -20,8 +21,6 @@ export const RACK_ROWS = [
   [1, 2],
 ]
 
-// A dragged pin snaps to this grid unless that would land it on another pin.
-export const SNAP_STEP = 0.1
 // Movement below this is treated as "did not move" (hand placement noise).
 export const MOVE_EPSILON = 0.005
 
@@ -46,6 +45,8 @@ export const LANE_HALF_WIDTH = STICK_LENGTH / 2 + 0.03
 export const LANE_LENGTH = 20
 
 export const round2 = (v) => Math.round(v * 100) / 100
+const round3 = (v) => Math.round(v * 1000) / 1000 + 0 // to the mm (+0: no -0)
+const round4 = (v) => Math.round(v * 10000) / 10000 + 0 // to 0.1 mm
 export const round1 = (v) => Math.round(v * 10) / 10
 
 export function initialField() {
@@ -55,7 +56,8 @@ export function initialField() {
     const y = RACK_DISTANCE + depth * ROW_STEP
     row.forEach((n, i) => {
       const x = (i - (row.length - 1) / 2) * PIN_SPACING
-      pins.push({ n, x: round2(x) + 0, y: round2(y) })
+      // to 0.1 mm: rounding the nested rows coarser would push touching pins into each other
+      pins.push({ n, x: round4(x), y: round4(y) })
     })
   })
   return pins.sort((a, b) => a.n - b.n)
@@ -88,21 +90,63 @@ export function centroid(points) {
 export function aimTarget(field, pins) {
   const pts = pins.map((n) => pinOf(field, n)).filter(Boolean)
   const c = centroid(pts)
-  return { pins: [...pins].sort((a, b) => a - b), x: round2(c.x), y: round2(c.y) }
+  return { pins: [...pins].sort((a, b) => a - b), x: round4(c.x), y: round4(c.y) }
 }
 
-/**
- * Where a pin dropped at `point` ends up: on the 10 cm grid, unless another
- * pin already stands there, in which case the raw position (to the cm) is kept.
- */
-export function snapPoint(point, field, movingN) {
-  const snapped = {
-    x: round2(Math.round(point.x / SNAP_STEP) * SNAP_STEP),
-    y: round2(Math.round(point.y / SNAP_STEP) * SNAP_STEP),
+// Pins on the map are solid: two skittles' centres are never closer than one
+// diameter. `others` = the pins that stay where they are.
+function pushOut(p, others, away = { x: 1, y: 0 }) {
+  let x = p.x
+  let y = p.y
+  for (let it = 0; it < 8; it++) {
+    let moved = false
+    for (const q of others) {
+      const dx = x - q.x
+      const dy = y - q.y
+      const d = Math.hypot(dx, dy)
+      if (d >= PIN_DIAMETER - 1e-9) continue
+      const [ux, uy] = d > 1e-9 ? [dx / d, dy / d] : [away.x, away.y]
+      x = q.x + ux * PIN_DIAMETER
+      y = q.y + uy * PIN_DIAMETER
+      moved = true
+    }
+    if (!moved) break
   }
-  const clash = field.some((p) => p.n !== movingN && dist(p, snapped) < PIN_SPACING)
-  const out = clash ? { x: round2(point.x), y: round2(point.y) } : snapped
-  return { x: out.x + 0, y: out.y + 0 } // +0 turns -0 into 0
+  return { x, y }
+}
+
+const SLIDE_STEP = 0.005 // m: a dragged pin moves in steps smaller than a pin, so it never jumps through one
+const SLIDE_STEPS = 1200
+
+/**
+ * Drag pin `n` from where it is toward `to`, continuously (no grid): it moves
+ * in small steps and, when it touches another pin, slides around it instead
+ * of passing through or landing on it. Where it ends up, to the mm.
+ */
+export function slidePin(field, n, to) {
+  const me = field.find((p) => p.n === n)
+  const goal = clampToField(to)
+  if (!me) return { x: round3(goal.x), y: round3(goal.y) }
+  const others = field.filter((p) => p.n !== n)
+  let p = { x: me.x, y: me.y }
+  for (let i = 0; i < SLIDE_STEPS; i++) {
+    const dx = goal.x - p.x
+    const dy = goal.y - p.y
+    const d = Math.hypot(dx, dy)
+    if (d < 1e-4) break
+    const s = Math.min(SLIDE_STEP, d)
+    const q = pushOut({ x: p.x + (dx / d) * s, y: p.y + (dy / d) * s }, others, { x: dx / d, y: dy / d })
+    const moved = Math.hypot(q.x - p.x, q.y - p.y)
+    p = q
+    if (moved < 1e-5) break // blocked straight on: it stays touching
+  }
+  return { x: round3(p.x), y: round3(p.y) }
+}
+
+/** Put pin `n` at `to` (a tap on the map): there, or the nearest spot where it touches no other pin. */
+export function placePin(field, n, to) {
+  const q = pushOut(clampToField(to), field.filter((p) => p.n !== n))
+  return { x: round3(q.x), y: round3(q.y) }
 }
 
 /** Movement of each pin between two fields, split along / across the throw. */
@@ -156,7 +200,8 @@ export function coordSuccess({ aimPins, fallen, score, throwTypeName, aimKind = 
   // 複数ピン狙い (k pins): success = exactly k pins fell (k points). Older 複数ピン
   // records have no aim and no success.
   if (aimKind === AIM_MULTI) return aimPins?.length >= 2 && fallen.length === aimPins.length
-  if (throwTypeName === GASHA || aimKind === AIM_BREAK) return score > 0
+  // ガシャ is a 12本狙い: a success only when all 12 fell
+  if (throwTypeName === GASHA || aimKind === AIM_BREAK) return fallen.length === 12
   return fallen.length === 1 && aimPins.includes(fallen[0])
 }
 
@@ -282,8 +327,8 @@ export function isOpeningThrow(game) {
 /** A viewport (metres) around the pins, with margins and a fixed aspect ratio. */
 /**
  * A view of every pin with room around it (more room when they are spread out),
- * and a wider margin on the right, where the map's zoom buttons sit, so no pin
- * starts under them.
+ * centred, with the same wide margin on both sides so no pin starts under the
+ * map's zoom buttons on the right.
  */
 export function pickView(field, aspect = 0.6) {
   const xs = field.map((p) => p.x)
@@ -291,8 +336,8 @@ export function pickView(field, aspect = 0.6) {
   const spanX = Math.max(...xs) - Math.min(...xs)
   const span = Math.max(spanX, Math.max(...ys) - Math.min(...ys))
   const m = 0.12 + 0.08 * span
-  const w = Math.max(0.6, spanX + 2 * m)
-  return fitView(field, { left: m, right: m + 0.28 * w, back: m, front: m, minW: 0.6, aspect })
+  const side = m + 0.2 * Math.max(0.6, spanX + 2 * m)
+  return fitView(field, { left: side, right: side, back: m, front: m, minW: 0.6, aspect })
 }
 
 export function fitView(field, { left = 0.4, right = 0.4, back = 0.3, front = 0.4, minW = 1, aspect = 0.8 } = {}) {

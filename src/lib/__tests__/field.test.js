@@ -4,7 +4,9 @@ import {
   pinOf,
   throwDistance,
   aimTarget,
-  snapPoint,
+  slidePin,
+  placePin,
+  PIN_DIAMETER,
   buildMoves,
   coordRecordFields,
   distanceBin,
@@ -34,13 +36,25 @@ describe('field geometry', () => {
     expect(aim.x).toBe(0)
   })
 
-  it('snaps a dropped pin to 10 cm unless another pin stands there', () => {
-    const f = initialField()
-    expect(snapPoint({ x: 0.43, y: 5.57 }, f, 9)).toEqual({ x: 0.4, y: 5.6 })
-    // dropping 1 next to 2 keeps the raw position instead of landing on 2
-    const p2 = pinOf(f, 2)
-    const near = snapPoint({ x: p2.x + 0.07, y: p2.y + 0.001 }, f, 1)
-    expect(near.x).toBeCloseTo(p2.x + 0.07, 2)
+  it('drags a pin smoothly (to the mm, no grid) and never through or onto another pin', () => {
+    const f = [
+      { n: 1, x: 0, y: 5 },
+      { n: 2, x: 0, y: 5.5 }, // right in the way
+      { n: 3, x: 2, y: 2 },
+    ]
+    // open ground: exactly where it was dropped, to the mm
+    expect(slidePin(f, 3, { x: 2.4321, y: 2.1234 })).toEqual({ x: 2.432, y: 2.123 })
+    // straight through 2: it slides around it and still gets to the other side
+    const p = slidePin(f, 1, { x: 0.01, y: 6 })
+    expect(Math.hypot(p.x - 0.01, p.y - 6)).toBeLessThan(0.01)
+    // dropped onto 2: it stops touching 2, one diameter (59 mm) away
+    const q = slidePin(f, 1, { x: 0, y: 5.5 })
+    expect(Math.hypot(q.x - 0, q.y - 5.5)).toBeCloseTo(PIN_DIAMETER, 3)
+    expect(q.y).toBeLessThan(5.5) // on the near side, not jumped across
+    // a tap on top of 2 puts 1 right next to it
+    const t = placePin(f, 1, { x: 0.001, y: 5.5 })
+    expect(Math.hypot(t.x, t.y - 5.5)).toBeGreaterThanOrEqual(PIN_DIAMETER - 0.001)
+    expect(PIN_DIAMETER).toBe(0.059)
   })
 
   it('splits a move into along / across the throw', () => {

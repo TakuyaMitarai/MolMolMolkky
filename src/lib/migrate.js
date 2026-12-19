@@ -2,15 +2,17 @@
 //   - 飛ばし is now 低弾道飛ばし (and 高弾道飛ばし is a new default type)
 //   - a coordinate record's success follows coordSuccess: a 一品狙い that
 //     brought down other pins too is a failure
+//   - ガシャ is a 12本狙い (schema 3): a success only when all 12 pins fell —
+//     for a manual record, when it scored 12 (its score is the pin count)
 //   - a record gets the whole field before its throw (fieldBefore), copied
 //     from the game's turn when the record was saved without it
 // Saved data carries a schema number; the one-off rewrites run only when
 // coming from an older one, so later hand edits are left alone.
 // Every function reports whether it changed anything, so the store can save.
 
-export const SCHEMA = 2
+export const SCHEMA = 3
 
-import { normalizeTypeName, LOW_FLY, HIGH_FLY, LEGACY_FLY, GASHA, AIM_SINGLE, AIM_MULTI, AIM_BREAK } from './throwTypes.js'
+import { normalizeTypeName, LOW_FLY, HIGH_FLY, LEGACY_FLY, GASHA, AIM_SINGLE, AIM_MULTI, AIM_BREAK, gashaSuccess } from './throwTypes.js'
 import { coordSuccess } from './field.js'
 import { createThrowType } from './models.js'
 
@@ -36,6 +38,12 @@ export function normalizeRecord(r) {
       throwTypeName: r.throwTypeName,
       aimKind: r.aimKind,
     })
+    if (ok !== r.isSuccessful) {
+      r.isSuccessful = ok
+      changed = true
+    }
+  } else if (r.throwTypeName === GASHA) {
+    const ok = gashaSuccess(r)
     if (ok !== r.isSuccessful) {
       r.isSuccessful = ok
       changed = true
@@ -115,13 +123,13 @@ export function migrateAll({ users = [], currentGame = null, gameHistory = [] },
   const byId = new Map()
   for (const u of users) {
     for (const r of u.throwRecords ?? []) {
-      if (from < 2 && normalizeRecord(r)) changed = true
+      if (from < SCHEMA && normalizeRecord(r)) changed = true
       byId.set(r.id, r)
     }
   }
   for (const g of [currentGame, ...gameHistory]) {
     if (!g?.teams) continue
-    if (from < 2 && migrateGame(g, byId)) changed = true
+    if (from < SCHEMA && migrateGame(g, byId)) changed = true
     for (const team of g.teams) {
       for (const turn of team.turnHistory ?? []) if (backfillField(turn, byId)) changed = true
     }

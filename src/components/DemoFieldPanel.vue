@@ -9,6 +9,7 @@
 import { computed, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
 import { actionLabel, distinctTargets } from '../lib/strategy.js'
+import { SHOW_AT } from '../lib/learning.js'
 
 const props = defineProps({
   field: { type: Array, required: true },
@@ -27,6 +28,8 @@ watch(
   () => props.progress?.id,
   () => (viewing.value = 0)
 )
+// probabilities are shown only once the model behind a throw has SHOW_AT throws of data
+const hidden = computed(() => top.value.length > 0 && top.value.every((c) => c.showProb === false))
 const status = computed(() => {
   const p = props.progress
   if (!p) return ''
@@ -52,6 +55,7 @@ const pct = (p) => `${Math.round(p * 100)}`
       <header class="fc-head">
         <h3>候補</h3>
         <span class="fc-sub">勝率の高い順。タップで下の地図に印</span>
+        <span v-if="hidden" class="fc-sub">確率は、その投げ方のモデルの記録が{{ SHOW_AT }}件たまってから出します（並びは仮の値で決めています）</span>
         <span v-if="status" :class="['fc-status', 'num', { running: progress && !progress.done }]" role="status">
           {{ status }}
         </span>
@@ -66,11 +70,16 @@ const pct = (p) => `${Math.round(p * 100)}`
                 <span class="c-type">{{ c.action.type }}</span>
                 <span v-if="i > 0 && c.close" class="tag outline">ほぼ同じ</span>
               </span>
-              <span class="c-why">{{ c.reason.text }}</span>
+              <span v-if="c.showProb !== false" class="c-why">{{ c.reason.text }}</span>
+              <span v-else class="c-why">{{ c.reason.plain || c.reason.kind }}</span>
             </span>
-            <span class="c-win">
+            <span v-if="c.showProb !== false" class="c-win">
               <b class="num">{{ pct(c.winProb) }}<small>%</small></b>
               <small>{{ c.searched === false ? '目安' : '勝率' }}</small>
+            </span>
+            <span v-else class="c-win few">
+              <b class="num">{{ c.dataCount }}<small>/{{ SHOW_AT }}</small></b>
+              <small>記録</small>
             </span>
           </button>
         </li>
@@ -208,6 +217,10 @@ const pct = (p) => `${Math.round(p * 100)}`
 }
 .c-win > small {
   font-size: 0.6875rem;
+  color: var(--ink-2);
+}
+.c-win.few b {
+  font-size: 1rem;
   color: var(--ink-2);
 }
 .adjust {

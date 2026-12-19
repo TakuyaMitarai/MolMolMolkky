@@ -51,7 +51,8 @@ function confirm() {
     details: {
       throwTypeName: throwTypeName.value,
       distance: distance.value,
-      isSuccessful: isMissSel.value ? false : isSuccessful.value,
+      // ガシャ is a 12本狙い: a success only when all 12 fell
+      isSuccessful: isMissSel.value ? false : isGasha.value ? selScore.value === 12 : isSuccessful.value,
       notes,
     },
   })
@@ -136,7 +137,7 @@ function confirm() {
         <DistancePicker v-model="distance" />
       </template>
 
-      <p v-else-if="isGasha" class="hint">ガシャ投げ。倒したピンは{{ selScore }}本として記録します。</p>
+      <p v-else-if="isGasha" class="hint">ガシャ投げ。倒したピンは{{ selScore }}本として記録します（12本狙い: 12本で成功）。</p>
 
       <template v-else>
         <p class="hint">失投（0点）。失敗として記録します。</p>

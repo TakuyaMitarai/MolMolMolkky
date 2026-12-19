@@ -18,15 +18,17 @@ const tab = ref('overall') // 'overall' = これまでの統計 | 'games' = 対�
 
 const selectedUser = computed(() => store.users.find((u) => u.id === selectedUserId.value) || null)
 
-const filteredRecords = computed(() => {
+// the player's records in the chosen period (every type)
+const periodRecords = computed(() => {
   if (!selectedUser.value) return []
   let records = selectedUser.value.throwRecords
   if (dateFilter.value === 'today') {
     const today = new Date().toDateString()
     records = records.filter((r) => new Date(r.date).toDateString() === today)
   }
-  return records.filter((r) => r.throwTypeName === throwTypeName.value)
+  return records
 })
+const filteredRecords = computed(() => periodRecords.value.filter((r) => r.throwTypeName === throwTypeName.value))
 
 // ----- 対戦ごとの成功率 -----
 const byGame = computed(() => {
@@ -179,7 +181,7 @@ function goBack() {
 
           <template v-else>
             <p class="games-note">
-              成功率はガシャを除いた投擲で計算しています。1本を狙って複数本倒れたときや、狙いと違うピンが倒れたときは失敗に数えます（デモ版の記録）。ガシャは倒したピン数の平均です。1つの対戦は、始めてから「同じチームで得点をリセット」やホームに戻るまでの全ゲームです。投げ方をタップするとグラフが開きます。
+              成功率は1本狙いの投擲で計算しています。1本を狙って複数本倒れたときや、狙いと違うピンが倒れたときは失敗に数えます（デモ版の記録）。ガシャは12本狙いとして、倒したピン数の平均と12本すべて倒れた回数を出します。複数ピン狙いの成功率は、投げ方をタップすると本数ごとに出ます。1つの対戦は、始めてから「同じチームで得点をリセット」やホームに戻るまでの全ゲームです。投げ方をタップするとグラフが開きます。
             </p>
 
             <article v-for="m in byGame.matches" :key="m.matchId" class="card game-card">
@@ -211,7 +213,7 @@ function goBack() {
                     <span :class="['type-bar', { gasha: t.isGasha }]" aria-hidden="true">
                       <i :style="{ width: (t.isGasha ? (t.avgPins / 12) * 100 : t.rate) + '%' }" />
                     </span>
-                    <span v-if="t.isGasha" class="type-val num">平均 {{ t.avgPins }}本<small>{{ t.total }}投</small></span>
+                    <span v-if="t.isGasha" class="type-val num">平均 {{ t.avgPins }}本<small>12本 {{ t.success }}/{{ t.total }}</small></span>
                     <span v-else class="type-val num">{{ t.rate }}%<small>{{ t.success }}/{{ t.total }}</small></span>
                     <AppIcon class="type-chev" name="down" :size="16" />
                   </button>
@@ -242,7 +244,7 @@ function goBack() {
                       <span :class="['type-bar', { gasha: t.isGasha }]" aria-hidden="true">
                         <i :style="{ width: (t.isGasha ? (t.avgPins / 12) * 100 : t.rate) + '%' }" />
                       </span>
-                      <span v-if="t.isGasha" class="type-val num">平均 {{ t.avgPins }}本<small>{{ t.total }}投</small></span>
+                      <span v-if="t.isGasha" class="type-val num">平均 {{ t.avgPins }}本<small>12本 {{ t.success }}/{{ t.total }}</small></span>
                       <span v-else class="type-val num">{{ t.rate }}%<small>{{ t.success }}/{{ t.total }}</small></span>
                       <AppIcon class="type-chev" name="down" :size="16" />
                     </button>
@@ -277,6 +279,8 @@ function goBack() {
           </section>
 
           <ThrowChart :records="filteredRecords" :throw-type-name="throwTypeName" />
+          <!-- every 複数ピン狙い of the player, by how many pins (ガシャ = the 12本狙い) -->
+          <ThrowChart :records="periodRecords" mode="sizes" />
         </template>
       </template>
     </div>

@@ -4,6 +4,7 @@ import { normalizeRecord, ensureThrowTypes, migrateGame, migrateAll } from '../m
 import { parseCsv, serializeCsv } from '../csv.js'
 import { createThrowType, createTeam, createPlayer, createGameRecord, createTurnRecord } from '../models.js'
 import { LOW_FLY, HIGH_FLY } from '../throwTypes.js'
+import { bySize } from '../gameStats.js'
 
 describe('success of a throw', () => {
   const ok = (aimPins, fallen, throwTypeName = '横投げ') =>
@@ -17,10 +18,25 @@ describe('success of a throw', () => {
     expect(ok([5], [5, 6])).toBe(false)
     expect(ok([5], [6, 11])).toBe(false)
   })
-  it('a miss is a failure; ガシャ succeeds when anything fell', () => {
+  it('a miss is a failure; ガシャ is a 12本狙い: a success only when all 12 fell', () => {
+    const all = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     expect(ok([3], [])).toBe(false)
-    expect(ok([3, 4, 10], [3, 4], 'ガシャ')).toBe(true)
-    expect(ok([3, 4, 10], [], 'ガシャ')).toBe(false)
+    expect(coordSuccess({ aimPins: all, fallen: all, score: 12, throwTypeName: 'ガシャ', aimKind: 'break' })).toBe(true)
+    expect(coordSuccess({ aimPins: all, fallen: [3, 4, 10], score: 3, throwTypeName: 'ガシャ', aimKind: 'break' })).toBe(false)
+    expect(coordSuccess({ aimPins: all, fallen: [], score: 0, throwTypeName: 'ガシャ', aimKind: 'break' })).toBe(false)
+  })
+
+  it('counts ガシャ with the 複数ピン狙い by size, as the 12本狙い', () => {
+    const recs = [
+      { throwTypeName: 'ガシャ', aimKind: 'break', fallen: Array.from({ length: 12 }, (_, i) => i + 1), isSuccessful: true },
+      { throwTypeName: 'ガシャ', score: 7, isSuccessful: false }, // a manual ガシャ
+      { throwTypeName: '横投げ', aimKind: 'multi', aim: { pins: [2, 3] }, fallen: [2, 3], isSuccessful: true },
+      { throwTypeName: '横投げ', aimKind: 'single', aim: { pins: [2] }, fallen: [2], isSuccessful: true },
+    ]
+    const rows = bySize(recs)
+    expect(rows.find((r) => r.k === 12)).toMatchObject({ total: 2, success: 1, rate: 50 })
+    expect(rows.find((r) => r.k === 2)).toMatchObject({ total: 1, success: 1 })
+    expect(rows.reduce((n, r) => n + r.total, 0)).toBe(3) // the 1本狙い is not here
   })
   it('k本狙い: a success when exactly k pins fell (any k pins: k points)', () => {
     const multi = (aimPins, fallen) => coordSuccess({ aimPins, fallen, score: fallen.length, throwTypeName: '横投げ', aimKind: 'multi' })
@@ -119,9 +135,17 @@ describe('older data', () => {
     expect(migrateGame(game, new Map([['r1', rec]]))).toBe(false)
   })
 
+  it('re-checks ガシャ once as a 12本狙い (schema 3), coordinate and manual records alike', () => {
+    const coord = { id: 'g1', throwTypeName: 'ガシャ', score: 6, isSuccessful: true, distanceSource: 'coord', aimKind: 'break', aim: { pins: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], x: 0, y: 4 }, fallen: [1, 2, 3, 4, 5, 6] }
+    const manual = { id: 'g2', throwTypeName: 'ガシャ', score: 12, isSuccessful: false }
+    expect(migrateAll({ users: [{ throwRecords: [coord, manual] }] }, 2)).toBe(true)
+    expect(coord.isSuccessful).toBe(false)
+    expect(manual.isSuccessful).toBe(true)
+  })
+
   it('leaves later hand edits alone once the data is up to date', () => {
     const rec = { id: 'r2', throwTypeName: '横投げ', score: 2, isSuccessful: true, distanceSource: 'coord', aim: { pins: [5], x: 0, y: 4 }, fallen: [5, 6] }
-    expect(migrateAll({ users: [{ throwRecords: [rec] }] }, 2)).toBe(false)
+    expect(migrateAll({ users: [{ throwRecords: [rec] }] }, 3)).toBe(false)
     expect(rec.isSuccessful).toBe(true)
   })
 
@@ -132,7 +156,7 @@ describe('older data', () => {
     turn.fieldBefore = initialField()
     team.turnHistory.push(turn)
     const rec = { id: 'r3', date: '2026-12-18T00:00:00.000Z', throwTypeName: '横投げ', distance: 4, score: 7, isSuccessful: true, notes: null }
-    expect(migrateAll({ users: [{ throwRecords: [rec] }], currentGame: createGameRecord([team]) }, 2)).toBe(true)
+    expect(migrateAll({ users: [{ throwRecords: [rec] }], currentGame: createGameRecord([team]) }, 3)).toBe(true)
     expect(rec.fieldBefore).toHaveLength(12)
     const back = parseCsv(serializeCsv([{ name: '山田', registrationDate: '2026-01-01T00:00:00.000Z', throwRecords: [rec] }]))
     expect(back[0].throwRecords[0].fieldBefore).toEqual(initialField())

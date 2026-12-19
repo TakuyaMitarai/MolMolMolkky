@@ -23,7 +23,8 @@ import FieldMap from './FieldMap.vue'
 import {
   cloneField,
   pinOf,
-  snapPoint,
+  slidePin,
+  placePin,
   buildMoves,
   fitView,
   pickView,
@@ -137,11 +138,16 @@ const activeInfo = computed(() => {
 function pick({ n }) {
   if (movable.includes(n)) active.value = n
 }
+// dragged: it follows the finger smoothly and slides around pins in its way;
+// a tap on the ground puts the last touched pin there (or right next to a pin standing there)
 function place({ n, x, y }) {
   const target = n ?? active.value
   if (target == null || !movable.includes(target)) return
   active.value = target
-  const p = snapPoint(clampToField({ x, y }), pins.value, target)
+  const to = clampToField({ x, y })
+  const p = n != null ? slidePin(pins.value, target, to) : placePin(pins.value, target, to)
+  const cur = pins.value.find((q) => q.n === target)
+  if (cur && cur.x === p.x && cur.y === p.y) return
   pins.value = pins.value.map((q) => (q.n === target ? { n: q.n, x: p.x, y: p.y } : q))
 }
 function resetActive() {
@@ -200,6 +206,7 @@ const fmt2 = (v) => v.toFixed(2)
           :view="aimView"
           :selected="aim"
           :fallen="fallen"
+          :rays="aim"
           :min-pin-px="13"
           label="狙ったピンを選ぶ地図"
           @pick="tapAim"
@@ -264,7 +271,7 @@ const fmt2 = (v) => v.toFixed(2)
           <template v-if="mode === 'adjust'">直したいピンをドラッグします。タップしたピンは、地図をタップした場所へも動かせます。</template>
           <template v-else-if="movable.length > 1">色の付いたピン（倒れたピン）をそのままドラッグして、立て直した位置に置きます。倒れずに押されて動いたピンも、そのままドラッグして直せます。地図をタップすると、最後に触ったピンがそこへ動きます。</template>
           <template v-else>{{ movable[0] }}番をドラッグするか、地図をタップした場所へ置きます。</template>
-          10 cm 単位で吸着します。地図は何もないところをスライドすると 15 m 先・左右 15 m まで動き、ピンを端まで運ぶと地図も一緒に動きます。
+          ピンは指について滑らかに動き、ほかのピンにはぶつかって沿うように動きます（重なりません）。地図は何もないところをスライドすると 15 m 先・左右 15 m まで動き、ピンを端まで運ぶと地図も一緒に動きます。
         </p>
         <FieldMap
           :pins="pins"

@@ -32,6 +32,22 @@ export const AIM_SINGLE = 'single'
 export const AIM_MULTI = 'multi'
 export const AIM_BREAK = 'break'
 
+/**
+ * How many pins a throw aimed at: 1 for a 1本狙い, k for a 複数ピン狙い, 12 for
+ * ガシャ (it counts as a 12本狙い, under its own name); null when unknown
+ * (an older 複数ピン record without its aim).
+ */
+export function aimSize(r) {
+  if (r.throwTypeName === GASHA || r.aimKind === AIM_BREAK) return 12
+  if (r.aimKind === AIM_MULTI) return r.aim?.pins?.length >= 2 ? r.aim.pins.length : null
+  return 1
+}
+
+/** ガシャ is a 12本狙い: a success only when all 12 pins fell. A manual record knows only its score (the count). */
+export function gashaSuccess(r) {
+  return Array.isArray(r.fallen) ? r.fallen.length === 12 : Number(r.score) === 12
+}
+
 /** A throw counted in the hit rate (1本狙い only): not ガシャ, not a 複数ピン throw. */
 export function isRated(r) {
   return r.throwTypeName !== GASHA && r.aimKind !== AIM_MULTI && r.aimKind !== AIM_BREAK

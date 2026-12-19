@@ -62,6 +62,7 @@ import {
   reasonFor,
 } from './strategy.js'
 import { isFly } from './throwTypes.js'
+import { SHOW_AT } from './learning.js'
 
 export const DEFAULT_ITERATIONS = 10000 // at most; it stops sooner once the best throw is clear
 const MIN_ITERATIONS = 2000 // before stopping early
@@ -343,7 +344,12 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       const c = multi ? multiChances(base, action.pins, action.type, mySkill) : singleChances(base, action.pins[0], action.type, mySkill)
       const dist = multi ? c.g.d : Math.hypot(base.xs[action.pins[0]], base.ys[action.pins[0]])
       const winProb = visits ? ch.W[cur] / visits : f.value
+      // how much data the model behind this throw has (the thrower's own, or everyone's)
+      const model = multi ? mySkill.learned?.multi(action.type) : mySkill.learned?.single(action.type)
+      const dataCount = model?.throws ?? 0
       return {
+        dataCount,
+        showProb: dataCount >= SHOW_AT,
         action,
         visits,
         searched: visits >= minVisits,

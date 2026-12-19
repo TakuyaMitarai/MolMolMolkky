@@ -789,6 +789,7 @@ function openStats() {
             :pins="game.field"
             :view="pickView"
             :selected="demoSelected"
+            :rays="demoSelected"
             :ring="showField ? demoTarget : []"
             :min-pin-px="13"
             label="倒れたピンを選ぶ地図"

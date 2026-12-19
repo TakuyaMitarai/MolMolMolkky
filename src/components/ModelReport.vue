@@ -5,7 +5,7 @@
 // learned. Also who uses their own model, and the models CSV.
 import { computed, onMounted, ref } from 'vue'
 import { useDataStore } from '../stores/dataStore'
-import { evaluation, playersOf, SWITCH_AT } from '../lib/learning.js'
+import { evaluation, playersOf, SWITCH_AT, SHOW_AT } from '../lib/learning.js'
 
 const store = useDataStore()
 onMounted(() => store.ensureModels())
@@ -145,7 +145,7 @@ const baseDate = computed(() => {
         <h3>{{ c.title }}</h3>
         <p class="what">{{ c.what }}</p>
       </header>
-      <p v-if="!c.e || c.e.n < 10" class="few">まだ記録が少なく、評価できません{{ c.e ? `（${c.e.n}件）` : '' }}</p>
+      <p v-if="!c.e || c.e.n < SHOW_AT" class="few">まだ記録が少なく、評価できません（{{ c.e ? c.e.n : 0 }}/{{ SHOW_AT }}件）</p>
       <template v-else>
         <dl class="nums">
           <div>
