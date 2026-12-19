@@ -24,7 +24,7 @@
 
 import { clampToCourt, canLowFly, PIN_SPACING } from './field.js'
 import { GASHA, LOW_FLY, HIGH_FLY, isFly } from './throwTypes.js'
-import { FALL_REACH } from './physics.js'
+import { FALL_REACH, stickGeometry, stickOf } from './physics.js'
 import {
   predict,
   predict3,
@@ -85,7 +85,7 @@ function reachStart(s, n, type, skill) {
 
 // the field as [{ n, x, y }] and each target's surroundings, cached until pins move
 function fieldOf(s) {
-  if (!s.cache) s.cache = { field: null, ctx: new Array(13), ch: new Map(), groups: new Map(), mch: new Map() }
+  if (!s.cache) s.cache = { field: null, ctx: new Array(13), geo: new Map(), ch: new Map(), groups: new Map(), mch: new Map() }
   if (!s.cache.field) {
     const f = []
     for (let n = 1; n <= 12; n++) f.push({ n, x: s.xs[n], y: s.ys[n] })
@@ -97,6 +97,13 @@ function contextOf(s, n) {
   const c = fieldOf(s)
   if (!c.ctx[n]) c.ctx[n] = targetContext(c.field, n)
   return c.ctx[n]
+}
+// what the stick of this type touches around pin n (physics.js), cached like the context
+function geometryOf(s, n, type) {
+  const c = fieldOf(s)
+  const key = stickOf(type).key + n
+  if (!c.geo.has(key)) c.geo.set(key, stickGeometry(c.field, n, type))
+  return c.geo.get(key)
 }
 
 /**
@@ -114,10 +121,10 @@ export function singleChances(s, n, type, skill) {
   if (row[n]) return row[n]
   const ctx = contextOf(s, n)
   const L = skill.learned
-  const start = startValues(ctx, reachStart(s, n, type, skill))
+  const start = startValues(ctx, reachStart(s, n, type, skill), geometryOf(s, n, type))
   const [clean, zero, other] = predict3(L?.single(type), start.single, ctx.successX)
   const failTarget = predict(L?.failTarget(type), start.failTarget, ctx.failTargetX)
-  row[n] = { clean, zero, other, failTarget, collateral: ctx.collateral, ctx }
+  row[n] = { clean, zero, other, failTarget, collateral: ctx.collateral, ctx, start }
   return row[n]
 }
 
@@ -188,7 +195,7 @@ function otherSingle(s, n, type, skill, ch, rng, src) {
   const draw = () => {
     const out = []
     for (const item of ctx.around) {
-      const p = predict(pinModel, failPinStart(item, ctx, targetFell), failPinInputs(item.rel, targetFell))
+      const p = predict(pinModel, failPinStart(item, ctx, targetFell, ch.start), failPinInputs(item.rel, targetFell))
       if (rng() < p) out.push(item.n)
     }
     return out

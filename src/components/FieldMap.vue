@@ -168,20 +168,49 @@ function onWheel(e) {
   zoomAt(zoom.value * Math.exp(-e.deltaY * 0.002), (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height)
 }
 
-// grid: 1 m, 50 cm or 10 cm depending on the zoom
+// grid: 1 m lines a little darker, 50 cm and 10 cm lines lighter, all shown
+// from the start (a level is left out only when its lines would be closer than
+// MIN_GRID_PX on screen, far zoomed out)
+const MIN_GRID_PX = 6
 const grid = computed(() => {
   const e = eff.value
-  const step = e.w > 2.2 ? 1 : e.w > 0.9 ? 0.5 : 0.1
-  const every = step === 0.1 ? 0.5 : step
-  const xs = []
-  const ys = []
-  for (let x = Math.ceil(e.minX / step) * step; x <= e.maxX + 1e-9; x += step) xs.push(+x.toFixed(2))
-  for (let y = Math.ceil(e.minY / step) * step; y <= e.maxY + 1e-9; y += step) ys.push(+y.toFixed(2))
+  const px = (m) => m / k.value
+  const step = px(0.1) >= MIN_GRID_PX ? 0.1 : px(0.5) >= MIN_GRID_PX ? 0.5 : 1
+  const levelOf = (v) => {
+    const cm = Math.round(v * 100)
+    return cm % 100 === 0 ? 'm' : cm % 50 === 0 ? 'half' : 'tenth'
+  }
+  const lines = (lo, hi) => {
+    const out = []
+    for (let i = Math.ceil(lo / step - 1e-9); i * step <= hi + 1e-9; i++) {
+      const v = +(i * step).toFixed(2)
+      out.push({ v, level: levelOf(v) })
+    }
+    return out
+  }
+  const xs = lines(e.minX, e.maxX)
+  const ys = lines(e.minY, e.maxY)
+  // labels: every 50 cm while that leaves room, otherwise every metre
+  const every = e.w > 2.2 || px(0.5) < 40 ? 1 : 0.5
   const on = (v) => Math.abs(v / every - Math.round(v / every)) < 1e-6
-  const labelled = ys.filter(on)
+  const labelled = ys.map((l) => l.v).filter(on)
   // x labels along the bottom, kept clear of the y labels on the left
-  const labelledX = xs.filter((x) => on(x) && (x - e.minX) / k.value > 44)
+  const labelledX = xs.map((l) => l.v).filter((x) => on(x) && (x - e.minX) / k.value > 44)
   return { xs, ys, labelled, labelledX }
+})
+const GRID_WIDTH = { tenth: 0.8, half: 0.9, m: 1, axis: 1.8 }
+const GRID_RANK = { tenth: 0, half: 1, m: 2, axis: 3 }
+// lighter lines first, so the darker ones are drawn over them where they cross
+const gridLines = computed(() => {
+  const e = eff.value
+  const out = []
+  for (const l of grid.value.ys) out.push({ key: 'y' + l.v, cls: l.level, x1: e.minX, x2: e.maxX, y1: -l.v, y2: -l.v })
+  for (const l of grid.value.xs) {
+    const cls = l.v === 0 ? 'axis' : l.level
+    out.push({ key: 'x' + l.v, cls, x1: l.v, x2: l.v, y1: -e.maxY, y2: -e.minY })
+  }
+  for (const l of out) l.w = GRID_WIDTH[l.cls]
+  return out.sort((a, b) => GRID_RANK[a.cls] - GRID_RANK[b.cls])
 })
 const fmtX = (x) => (Math.abs(x) < 1e-6 ? '0' : `${x > 0 ? '右' : '左'}${fmt(Math.abs(x))} m`)
 
@@ -361,16 +390,15 @@ const fmt = (v) => (Math.round(v * 10) / 10).toString()
     >
       <g class="grid">
         <line
-          v-for="x in grid.xs"
-          :key="'x' + x"
-          :x1="x"
-          :x2="x"
-          :y1="-eff.maxY"
-          :y2="-eff.minY"
-          :stroke-width="(x === 0 ? 1.2 : 0.8) * k"
-          :class="{ axis: x === 0 }"
+          v-for="l in gridLines"
+          :key="l.key"
+          :x1="l.x1"
+          :x2="l.x2"
+          :y1="l.y1"
+          :y2="l.y2"
+          :stroke-width="l.w * k"
+          :class="l.cls"
         />
-        <line v-for="y in grid.ys" :key="'y' + y" :x1="eff.minX" :x2="eff.maxX" :y1="-y" :y2="-y" :stroke-width="0.8 * k" />
         <text v-for="y in grid.labelled" :key="'ty' + y" :x="eff.minX + 4 * k" :y="-y - 3 * k" :font-size="small" class="grid-label">
           {{ fmt(y) }} m
         </text>
@@ -483,11 +511,17 @@ const fmt = (v) => (Math.round(v * 10) / 10).toString()
 .field-map.zoomed {
   touch-action: none;
 }
-.grid line {
-  stroke: var(--sky-200);
+.grid line.tenth {
+  stroke: var(--sky-100);
+}
+.grid line.half {
+  stroke: var(--sky-300);
+}
+.grid line.m {
+  stroke: var(--sky);
 }
 .grid line.axis {
-  stroke: var(--sky-300);
+  stroke: var(--sky);
 }
 .grid-label {
   fill: var(--ink-2);

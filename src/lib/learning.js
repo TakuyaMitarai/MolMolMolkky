@@ -35,7 +35,7 @@
 // samples and the models are judged by calibration and log loss, not accuracy.
 
 import { PIN_SPACING } from './field.js'
-import { RELEASE_REF, spreadPrior } from './physics.js'
+import { RELEASE_REF, spreadPrior, stickGeometry, stickOutcomes } from './physics.js'
 import { GASHA } from './throwTypes.js'
 
 // a model's data (throws) before the throws it predicts are offered as candidates
@@ -309,12 +309,15 @@ export function targetContext(field, n) {
 
 /**
  * Starting values (the stand-in) for a 1本狙い at a target, given the player's
- * reach r, the collateral c (others fall when the target falls) and the chance
- * m that a stick missing the target knocks a pin near it:
+ * reach r. With the stick geometry (physics.js stickGeometry, by throw type)
+ * the stick's width, the pins in front of the target and those beside it
+ * decide what it touches (stickOutcomes). Without it, the old formula with
+ * the collateral c and the chance m that a miss knocks a pin near the target:
  *   success r(1−c)   zero (1−r)(1−m)   other r·c + (1−r)·m
  *   failTarget = P(the target fell | other) = r·c / other
  */
-export function startValues(ctx, reach) {
+export function startValues(ctx, reach, geo = null) {
+  if (geo) return stickOutcomes(geo, reach, ctx.collateral)
   const r = reach
   const c = ctx.collateral
   const m = ctx.missHit ?? 0
@@ -454,9 +457,16 @@ export function mixStart(out, r) {
   return [0, 1, 2].map((i) => r * out.hit[i] + (1 - r) * out.miss[i])
 }
 
-/** Stand-in for "this pin fell" in a failed 一品狙い: collateral if the target fell, a near miss if not. */
-export function failPinStart(item, ctx, targetFell) {
-  if (targetFell) return item.rel.prior
+/**
+ * Stand-in for "this pin fell" in a failed 一品狙い. With the start from the
+ * stick geometry (startValues with geo): the chance the stick touched it, and
+ * if the target fell, its fall too. Without: the collateral if the target
+ * fell, a near miss if not.
+ */
+export function failPinStart(item, ctx, targetFell, start = null) {
+  const d = start?.direct?.get(item.n)
+  if (targetFell) return 1 - (1 - item.rel.prior) * (1 - (d?.fell ?? 0))
+  if (start?.direct && start.notFellPossible) return Math.max(EPS, d?.notFell ?? 0)
   return item.centre < MISS_GATE ? NEAR_MISS / Math.max(1, ctx.nearCount) : EPS
 }
 
@@ -562,14 +572,14 @@ export function learnRecord(set, name, record, reachOf) {
     for (const kind of ['single', 'failTarget', 'failPin']) decay(ensure(set, name, kind, type))
     ensure(set, name, 'single', type).throws += 1
     ensure(set, '*', 'single', type).throws += 1
-    const start = startValues(ctx, reachOf(type, ctx.d))
+    const start = startValues(ctx, reachOf(type, ctx.d), stickGeometry(field, t, type))
     const cls = fallen.size === 1 && fallen.has(t) ? SUCCESS : fallen.size === 0 ? ZERO : OTHER
     teach3(set, name, 'single', type, start.single, ctx.successX, cls)
     if (cls === OTHER) {
       const targetFell = fallen.has(t)
       teach(set, name, 'failTarget', type, start.failTarget, ctx.failTargetX, targetFell ? 1 : 0)
       for (const item of ctx.around) {
-        teach(set, name, 'failPin', type, failPinStart(item, ctx, targetFell), failPinInputs(item.rel, targetFell), fallen.has(item.n) ? 1 : 0)
+        teach(set, name, 'failPin', type, failPinStart(item, ctx, targetFell, start), failPinInputs(item.rel, targetFell), fallen.has(item.n) ? 1 : 0)
       }
     }
   } else if (record.aimKind === 'multi' && aimed.length >= 2) {

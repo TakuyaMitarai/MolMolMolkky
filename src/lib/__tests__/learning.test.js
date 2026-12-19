@@ -17,8 +17,12 @@ import {
   relation,
   pinInputs,
   SHOW_AT,
+  targetContext,
+  startValues,
+  failPinStart,
 } from '../learning.js'
 import { initialField } from '../field.js'
+import { stickGeometry } from '../physics.js'
 import { mulberry32 } from '../strategy.js'
 
 const sig = (z) => 1 / (1 + Math.exp(-z))
@@ -218,5 +222,49 @@ describe('models from records', () => {
     expect(behind.cos).toBeCloseTo(-1)
     expect(ahead.prior).toBeGreaterThan(behind.prior)
     expect(pinInputs(ahead)).toHaveLength(5)
+  })
+})
+
+describe('stand-in: the stick meeting the pins (1本狙い)', () => {
+  // the cluster from a real game: 10 has 1 right in front of it and 2, 4, 6 around it
+  const P = { 1: [0.013, 4.102], 10: [0.035, 4.158], 2: [-0.015, 4.191], 6: [0.101, 4.194], 4: [0.09, 4.136], 3: [-0.196, 4.227], 5: [-0.226, 4.177],
+    7: [-1.2, 6.2], 8: [1.1, 6.0], 9: [0.4, 7.2], 11: [0.6, 8.5], 12: [-0.3, 5.5] }
+  const field = Object.entries(P).map(([n, [x, y]]) => ({ n: +n, x, y }))
+  const start = (n, type, r = 0.9) => startValues(targetContext(field, n), r, stickGeometry(field, n, type))
+
+  it('a pin buried in a cluster is almost never taken alone', () => {
+    for (const type of ['横投げ', '縦投げ', '高弾道飛ばし']) {
+      const [clean, , other] = start(10, type).single
+      expect(clean).toBeLessThan(0.02)
+      expect(other).toBeGreaterThan(0.95)
+    }
+  })
+
+  it('an isolated pin: only the target or nothing, as often as the reach says', () => {
+    const [clean, zero, other] = start(12, '横投げ', 0.8).single
+    expect(clean).toBeCloseTo(0.8, 2)
+    expect(zero).toBeCloseTo(0.2, 2)
+    expect(other).toBeLessThan(0.001)
+  })
+
+  it('a pin with another right in front: the narrow 縦投げ can slip past it, the wide 横投げ cannot', () => {
+    // 3 stands just behind and right of 5 (as seen from the thrower)
+    expect(start(3, '横投げ').single[0]).toBeLessThan(0.02)
+    expect(start(3, '縦投げ').single[0]).toBeGreaterThan(0.3)
+  })
+
+  it('pins far in front are flown over', () => {
+    const f = [{ n: 1, x: 0, y: 4 }, { n: 2, x: 0, y: 3.5 }]
+    const geo = stickGeometry(f, 1, '横投げ')
+    expect(startValues(targetContext(f, 1), 0.8, geo).single[0]).toBeCloseTo(0.8, 2)
+  })
+
+  it('when a pin in front is hit, it is that pin that falls in the "other" draw', () => {
+    const s = start(10, '横投げ')
+    const ctx = targetContext(field, 10)
+    const front = ctx.around.find((i) => i.n === 1)
+    const far = ctx.around.find((i) => i.n === 5)
+    expect(failPinStart(front, ctx, false, s)).toBeGreaterThan(0.8)
+    expect(failPinStart(far, ctx, false, s)).toBeLessThan(0.2)
   })
 })

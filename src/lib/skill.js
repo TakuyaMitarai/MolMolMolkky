@@ -19,7 +19,7 @@
 // distance picked by hand in older versions — both are just `record.distance`.
 
 import { GASHA, LOW_FLY, HIGH_FLY, isRated } from './throwTypes.js'
-import { collateralOf } from './physics.js'
+import { cleanShare } from './physics.js'
 import { modelsFor } from './learning.js'
 import { buildFlights } from './flight.js'
 
@@ -146,8 +146,12 @@ export function buildSkill(records = [], prior = null) {
 
   // How crowded this player's targets were: their success rate was measured on
   // such pins, so reach = success ÷ (1 − this). Taken from the field before each
-  // 一品狙い (fieldBefore), pulled toward everyone's value while there are few.
-  const crowds = rated.filter((r) => Array.isArray(r.fieldBefore) && r.aim?.pins?.length === 1).map((r) => collateralOf(r.fieldBefore, r.aim.pins[0]))
+  // 一品狙い (fieldBefore) with the stick of its throw type — the share of a
+  // reached throw that does not end as "only the target" (physics.js
+  // cleanShare) — pulled toward everyone's value while there are few.
+  const crowds = rated
+    .filter((r) => Array.isArray(r.fieldBefore) && r.aim?.pins?.length === 1)
+    .map((r) => Math.min(0.9, Math.max(0, 1 - cleanShare(r.fieldBefore, r.aim.pins[0], r.throwTypeName))))
   const crowdPrior = prior ? prior.crowdBase : CROWD_DEFAULT
   const crowdBase = (crowds.reduce((a, b) => a + b, 0) + SHRINK_M * crowdPrior) / (crowds.length + SHRINK_M)
 
