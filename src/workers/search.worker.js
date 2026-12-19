@@ -3,7 +3,7 @@
 //   { type: 'data', key, users, modelsCsv }   the records and learned models
 //                                              (sent only when they changed)
 //   { type: 'search', id, game, iterations }  search this state; replies
-//       { type: 'progress', id, results, iterations, total, done, clear }
+//       { type: 'progress', id, results, iterations, total, done, clear, excluded }
 //       every PROGRESS_EVERY iterations and at the end
 //   { type: 'cancel' }                         stop the running search
 // A new search stops the one before it.
@@ -59,6 +59,7 @@ self.onmessage = async (e) => {
         total: search.total,
         done: search.done,
         clear: search.clear ?? false,
+        excluded: search.excluded ?? 0, // throws left out for too little data
       })
     }
     if (search.done) return

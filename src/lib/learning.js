@@ -11,8 +11,8 @@
 //   zero      nothing fell (a miss — three in a row and the team is out)
 //   other     anything else (more or fewer pins, or another pin instead)
 //
-// Models, one per throw type (and per person once they have 20 throws of that
-// aim kind with it):
+// Models, one per throw type: a registered player uses only their own models;
+// everyone's models (scope '*', learned from every record) are for guests:
 //   single      1本狙い: success / zero / other                       person / everyone
 //   multi       k本狙い (k ≥ 2): success / zero / other               person / everyone
 //   failTarget  1本狙い that ended in "other": did the aimed pin fall? person / everyone
@@ -38,8 +38,9 @@ import { PIN_SPACING } from './field.js'
 import { RELEASE_REF, spreadPrior } from './physics.js'
 import { GASHA } from './throwTypes.js'
 
-export const SWITCH_AT = 20 // throws of an aim kind and type before a person gets their own model
-export const SHOW_AT = 50 // a model's data before its probabilities are shown (it learns from the first throw)
+// a model's data (throws) before the throws it predicts are offered as candidates
+// (it learns from the first throw; until then the type is simply not suggested)
+export const SHOW_AT = 50
 const HALF_LIFE = 100 // person models: a throw 100 throws ago counts half
 const LAMBDA = 4 // prior strength (toward the stand-in)
 const LAMBDA3 = 10 // the 3-class models: one surprising throw should not move them far
@@ -462,18 +463,15 @@ export function failPinStart(item, ctx, targetFell) {
 // ---------- which model a player uses ----------
 const key = (scope, kind, type) => `${scope}|${kind}|${type}`
 
-// the throws that count toward a person's own model: 1本狙い for the 1本狙い
-// models, k本狙い for the k本狙い model
-const family = (kind) => (kind === 'multi' ? 'multi' : 'single')
-
-/** The models a player uses: their own once they have 20 throws of that aim kind and type, otherwise everyone's. */
+/**
+ * The models a player uses: a registered player (name) always their own (none
+ * yet = the stand-in); a guest (no name) everyone's. How the fall spreads is
+ * physics and shared by everyone.
+ */
 export function modelsFor(set, name) {
   const get = (kind, type) => {
     if (!set) return null
-    if (name && kind !== 'spread') {
-      const own = set.models.get(key(name, family(kind), type))
-      if (own && own.throws >= SWITCH_AT) return set.models.get(key(name, kind, type)) ?? null
-    }
+    if (name && kind !== 'spread') return set.models.get(key(name, kind, type)) ?? null
     return set.models.get(key('*', kind, type)) ?? null
   }
   return {
@@ -718,7 +716,7 @@ export function parseModelsCsv(text) {
 
 /**
  * Who uses their own models for a type: [{ name, single, multi }] with the
- * throws of each aim kind (own model from SWITCH_AT on).
+ * throws of each aim kind (their throws become candidates from SHOW_AT on).
  */
 export function playersOf(set, type) {
   const by = new Map()

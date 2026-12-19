@@ -702,6 +702,7 @@ function openStats() {
         :field="game.field"
         :candidates="demoCandidates"
         :progress="searchProgress"
+        :guest="!currentPlayer?.user"
         :opening="opening"
         @adjust="openAdjust"
         @target="(pins) => (demoTarget = pins)"

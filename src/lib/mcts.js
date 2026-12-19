@@ -27,6 +27,10 @@
 // 2000 on) once the best target is ahead of every other target by 3 standard
 // errors (other types at the same target may stay close).
 //
+// Candidates: only throws whose model has at least SHOW_AT (50) throws of data
+// — the thrower's own model, or everyone's for a guest (`minData`; the tests
+// pass 0). The rest are left out; with none left there is no suggestion.
+//
 // Priors
 //   root           every candidate (1本狙い at each pin and type, k本狙い at the
 //                  best groups) is first played FIRST_DRAWS times for one throw
@@ -138,8 +142,8 @@ function deepActions(s, t, skill) {
  * upcoming thrower (k = 0 is whoever throws next for it).
  * Returns { step(n), results(), iterations, total, done }.
  */
-export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERATIONS, seed, usage = null }) {
-  const empty = { step() {}, results: () => [], iterations: 0, total: 0, done: true }
+export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERATIONS, seed, usage = null, minData = SHOW_AT }) {
+  const empty = { step() {}, results: () => [], iterations: 0, total: 0, done: true, excluded: 0 }
   if (!game || game.isFinished || !field?.length) return empty
   const cur = game.currentTeamIndex
   const base = makeState(game, field)
@@ -151,7 +155,12 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
   const hasOpp = opp !== cur
   const oppBefore = hasOpp ? finishChance(base, opp, skillOf(opp, 0)) : 0
   const typeOrder = candidateTypes(mySkill, usage)
-  const actions = pruneGroups(candidateActions(field, mySkill, usage, TARGET - base.scores[cur]), base, mySkill)
+  // how much data the model behind a throw has (the thrower's own, or everyone's for a guest)
+  const dataOf = (a) => (a.kind === 'multi' ? mySkill.learned?.multi(a.type) : mySkill.learned?.single(a.type))?.throws ?? 0
+  const offered = candidateActions(field, mySkill, usage, TARGET - base.scores[cur])
+  const enough = offered.filter((a) => dataOf(a) >= minData)
+  if (!enough.length) return { ...empty, excluded: offered.length }
+  const actions = pruneGroups(enough, base, mySkill)
   if (!actions.length) return empty
 
   // ----- the root: one throw of every candidate, with the same random numbers -----
@@ -344,12 +353,8 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       const c = multi ? multiChances(base, action.pins, action.type, mySkill) : singleChances(base, action.pins[0], action.type, mySkill)
       const dist = multi ? c.g.d : Math.hypot(base.xs[action.pins[0]], base.ys[action.pins[0]])
       const winProb = visits ? ch.W[cur] / visits : f.value
-      // how much data the model behind this throw has (the thrower's own, or everyone's)
-      const model = multi ? mySkill.learned?.multi(action.type) : mySkill.learned?.single(action.type)
-      const dataCount = model?.throws ?? 0
       return {
-        dataCount,
-        showProb: dataCount >= SHOW_AT,
+        dataCount: dataOf(action),
         action,
         visits,
         searched: visits >= minVisits,
@@ -391,6 +396,7 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       return done
     },
     total: iterations,
+    excluded: offered.length - enough.length, // left out for too little data
     /** stopped because the best throw was already clear */
     get clear() {
       return clear
@@ -402,8 +408,8 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
 }
 
 /** Run a whole search at once and rank the candidates (the tests and a fallback without workers). */
-export function recommend({ game, field, skillOf, iterations = DEFAULT_ITERATIONS, seed, usage = null }) {
-  const search = createSearch({ game, field, skillOf, iterations, seed, usage })
+export function recommend({ game, field, skillOf, iterations = DEFAULT_ITERATIONS, seed, usage = null, minData = SHOW_AT }) {
+  const search = createSearch({ game, field, skillOf, iterations, seed, usage, minData })
   while (!search.done) search.step(1000)
   return search.results()
 }

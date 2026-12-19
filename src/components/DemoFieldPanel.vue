@@ -14,8 +14,9 @@ import { SHOW_AT } from '../lib/learning.js'
 const props = defineProps({
   field: { type: Array, required: true },
   candidates: { type: Array, required: true }, // from the search (lib/mcts.js), best first
-  progress: { type: Object, default: null }, // { id, iterations, total, done, clear }
+  progress: { type: Object, default: null }, // { id, iterations, total, done, clear, excluded }
   opening: { type: Boolean, default: false },
+  guest: { type: Boolean, default: false }, // the thrower is a guest (everyone's records count)
 })
 const emit = defineEmits(['adjust', 'target'])
 
@@ -28,8 +29,8 @@ watch(
   () => props.progress?.id,
   () => (viewing.value = 0)
 )
-// probabilities are shown only once the model behind a throw has SHOW_AT throws of data
-const hidden = computed(() => top.value.length > 0 && top.value.every((c) => c.showProb === false))
+// throws whose model has fewer than SHOW_AT records are not suggested at all
+const none = computed(() => !!props.progress?.done && !top.value.length)
 const status = computed(() => {
   const p = props.progress
   if (!p) return ''
@@ -55,7 +56,7 @@ const pct = (p) => `${Math.round(p * 100)}`
       <header class="fc-head">
         <h3>候補</h3>
         <span class="fc-sub">勝率の高い順。タップで下の地図に印</span>
-        <span v-if="hidden" class="fc-sub">確率は、その投げ方のモデルの記録が{{ SHOW_AT }}件たまってから出します（並びは仮の値で決めています）</span>
+        <span v-if="top.length && progress?.excluded" class="fc-sub">記録が{{ SHOW_AT }}件に届かない投げ方は候補から外しています</span>
         <span v-if="status" :class="['fc-status', 'num', { running: progress && !progress.done }]" role="status">
           {{ status }}
         </span>
@@ -70,20 +71,18 @@ const pct = (p) => `${Math.round(p * 100)}`
                 <span class="c-type">{{ c.action.type }}</span>
                 <span v-if="i > 0 && c.close" class="tag outline">ほぼ同じ</span>
               </span>
-              <span v-if="c.showProb !== false" class="c-why">{{ c.reason.text }}</span>
-              <span v-else class="c-why">{{ c.reason.plain || c.reason.kind }}</span>
+              <span class="c-why">{{ c.reason.text }}</span>
             </span>
-            <span v-if="c.showProb !== false" class="c-win">
+            <span class="c-win">
               <b class="num">{{ pct(c.winProb) }}<small>%</small></b>
               <small>{{ c.searched === false ? '目安' : '勝率' }}</small>
-            </span>
-            <span v-else class="c-win few">
-              <b class="num">{{ c.dataCount }}<small>/{{ SHOW_AT }}</small></b>
-              <small>記録</small>
             </span>
           </button>
         </li>
       </ol>
+      <p v-else-if="none" class="hint">
+        候補に出せる投げ方がまだありません。投げ方ごとに{{ guest ? '全員' : '本人' }}の記録が{{ SHOW_AT }}件たまると、その投げ方が候補に出ます。
+      </p>
       <p v-else class="hint">候補を計算しています</p>
     </template>
 
@@ -219,10 +218,7 @@ const pct = (p) => `${Math.round(p * 100)}`
   font-size: 0.6875rem;
   color: var(--ink-2);
 }
-.c-win.few b {
-  font-size: 1rem;
-  color: var(--ink-2);
-}
+
 .adjust {
   align-self: flex-start;
   display: inline-flex;

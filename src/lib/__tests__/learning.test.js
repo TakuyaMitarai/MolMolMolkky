@@ -16,7 +16,7 @@ import {
   evaluation,
   relation,
   pinInputs,
-  SWITCH_AT,
+  SHOW_AT,
 } from '../learning.js'
 import { initialField } from '../field.js'
 import { mulberry32 } from '../strategy.js'
@@ -123,12 +123,14 @@ describe('models from records', () => {
     expect(spread.logLossModel).toBeLessThan(spread.logLossStart)
   })
 
-  it('switches a player to their own model after 20 一品狙い of a type', () => {
-    const few = buildModels(players(world(SWITCH_AT - 1)))
-    expect(modelsFor(few, 'A').single('横投げ')).toBe(modelsFor(few, null).single('横投げ'))
-    const enough = buildModels(players(world(SWITCH_AT)))
-    expect(modelsFor(enough, 'A').single('横投げ')).not.toBe(modelsFor(enough, null).single('横投げ'))
-    expect(modelsFor(enough, 'A').spread('横投げ')).toBe(modelsFor(enough, null).spread('横投げ')) // shared by everyone
+  it('gives a registered player only their own models; everyone\'s are for guests', () => {
+    const set = buildModels(players(world(5)))
+    expect(modelsFor(set, 'A').single('横投げ')).toBe(set.models.get('A|single|横投げ')) // from the first throw
+    expect(modelsFor(set, 'A').single('横投げ')).not.toBe(modelsFor(set, null).single('横投げ'))
+    expect(modelsFor(set, null).single('横投げ')).toBe(set.models.get('*|single|横投げ'))
+    expect(modelsFor(set, 'B').single('横投げ')).toBeNull() // never threw it: the stand-in
+    expect(modelsFor(set, 'A').spread('横投げ')).toBe(modelsFor(set, null).spread('横投げ')) // physics: shared
+    expect(SHOW_AT).toBe(50)
   })
 
   it('keeps the models in a CSV and learns on from them', () => {
