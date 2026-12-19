@@ -66,7 +66,7 @@ const pickView = computed(() => {
   return f?.length ? fieldPickView(f, 0.6) : null
 })
 const showMapping = ref(false)
-const mappingMode = ref('throw') // 'throw' | 'miss' | 'adjust'
+const mappingMode = ref('throw') // 'throw' | 'miss'
 const ALL_PINS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
 // Score keys laid out like the skittles' starting formation (throwing line at
@@ -351,17 +351,8 @@ function demoMiss() {
     showMapping.value = true
   }
 }
-function openAdjust() {
-  mappingMode.value = 'adjust'
-  showMapping.value = true
-}
 function onMappingConfirm(result) {
   showMapping.value = false
-  if (mappingMode.value === 'adjust') {
-    game.value.field = cloneField(result.field)
-    store.updateCurrentGame(game.value)
-    return
-  }
   const score = mappingMode.value === 'miss' ? 0 : demoScore.value
   applyDemoThrow(score, result)
 }
@@ -702,9 +693,7 @@ function openStats() {
         :field="game.field"
         :candidates="demoCandidates"
         :progress="searchProgress"
-        :guest="!currentPlayer?.user"
         :opening="opening"
-        @adjust="openAdjust"
         @target="(pins) => (demoTarget = pins)"
       />
 

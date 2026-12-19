@@ -1,6 +1,6 @@
 <script setup>
 // Demo: what happens after the pins that fell are picked on the map and
-// 決定 is pressed (or 失投, or 「ピンの位置を直す」).
+// 決定 is pressed (or 失投).
 //
 // Every throw can be recorded with how it was aimed (it is never assumed):
 //   1本狙い       one pin. Success = that pin and nothing else fell
@@ -13,7 +13,6 @@
 //   失投         the aim and 投げ方 only — positions are not asked
 //   first throw of a game: ガシャ (the word is only used for this throw),
 //                nothing asked but the positions
-//   adjust       correct the map: every pin can be dragged
 // The map slides 15 m ahead and 15 m to each side (FIELD_LIMIT), the same scale.
 //
 // The pins were stood up where they fell before the score is entered.
@@ -40,7 +39,7 @@ const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 const byNum = (a, b) => a - b
 
 const props = defineProps({
-  mode: { type: String, default: 'throw' }, // 'throw' | 'miss' | 'adjust'
+  mode: { type: String, default: 'throw' }, // 'throw' | 'miss'
   selected: { type: Array, default: () => [] }, // the pins that fell
   field: { type: Array, required: true }, // positions before the throw
   recording: { type: Boolean, default: false },
@@ -55,22 +54,22 @@ const count = props.selected.length
 const several = count >= 2
 const isMiss = props.mode === 'miss'
 const score = isMiss ? 0 : count === 1 ? props.selected[0] : count
-const recordable = props.recording && props.mode !== 'adjust'
+const recordable = props.recording
 
 // 'single' 1本狙い | 'multi' 複数ピン狙い | 'gasha' (the opening) | 'none' (not recorded)
 const kind = ref(props.opening ? 'gasha' : several ? 'multi' : 'single')
 const aim = ref(props.opening ? [...ALL] : several ? [...props.selected].sort(byNum) : count === 1 ? [props.selected[0]] : [])
 const type = ref(props.opening ? GASHA : props.defaultType === GASHA ? '横投げ' : props.defaultType)
 
-const firstStep = props.mode === 'adjust' ? 'place' : isMiss ? 'aim' : several && recordable && !props.opening ? 'aim' : 'place'
+const firstStep = isMiss ? 'aim' : several && recordable && !props.opening ? 'aim' : 'place'
 const step = ref(firstStep)
 const fromPlace = ref(false) // the aim was opened from the place step
 
 const pins = ref(cloneField(props.field))
-// adjust: every pin. One pin down: only that pin. Several down: every pin —
-// the ones still standing may have been pushed (they keep their plain colour)
-const movable = props.mode === 'adjust' || several ? ALL : [...props.selected]
-const active = ref(props.mode === 'adjust' ? null : movable[0] ?? null)
+// One pin down: only that pin. Several down: every pin — the ones still
+// standing may have been pushed (they keep their plain colour)
+const movable = several ? ALL : [...props.selected]
+const active = ref(props.selected[0] ?? movable[0] ?? null) // a pin that fell, first
 const view = fitView(props.field, { left: 0.9, right: 0.9, back: 0.5, front: 2.2, minW: 2.4, aspect: 1.05 })
 const aimView = pickView(props.field, 0.75)
 // the map can slide over the whole area where pins may be put (a little margin to see the edge)
@@ -168,17 +167,15 @@ function confirm(record) {
 }
 
 const title = computed(() => {
-  if (props.mode === 'adjust') return 'ピンの位置を直す'
   if (isMiss) return '失投 — 狙い'
   if (step.value === 'aim') return count === 1 ? `狙い — ${score}番が倒れた` : `狙い — ${count}本倒れた（${score}点）`
   return several ? `${count}本（${score}点）を置く` : `${score}番を置く`
 })
 const sub = computed(() => {
-  if (props.mode === 'adjust') return '今の地図を直します。投擲の記録は変わりません'
-  if (isMiss) return `${props.playerName}さんの失投を記録します。位置は聞きません`
+  if (isMiss) return `${props.playerName}さんの失投`
   if (step.value === 'aim') return 'どこを狙いましたか'
-  if (props.opening) return '最初の1投（ガシャ）。立て直した位置に置いてください'
-  return willRecord.value ? `${props.playerName}さんの投擲を座標つきで記録します` : '記録はせず、地図だけ更新します'
+  if (props.opening) return '最初の1投（ガシャ）'
+  return willRecord.value ? `${props.playerName}さん` : '記録しない'
 })
 const fmt2 = (v) => v.toFixed(2)
 </script>
@@ -196,11 +193,6 @@ const fmt2 = (v) => v.toFixed(2)
         </button>
       </div>
       <div class="group">
-        <p class="how">
-          <template v-if="kind === 'single'">狙ったピンをタップします。</template>
-          <template v-else>狙ったピンをすべてタップします。選んだ本数が「何本狙い」になり、ちょうどその本数が倒れたら成功です。</template>
-          <template v-if="fallen.length">空色が倒れたピンです。</template>
-        </p>
         <FieldMap
           :pins="field"
           :view="aimView"
@@ -267,12 +259,6 @@ const fmt2 = (v) => v.toFixed(2)
       </p>
 
       <div class="group">
-        <p class="how">
-          <template v-if="mode === 'adjust'">直したいピンをドラッグします。タップしたピンは、地図をタップした場所へも動かせます。</template>
-          <template v-else-if="movable.length > 1">色の付いたピン（倒れたピン）をそのままドラッグして、立て直した位置に置きます。倒れずに押されて動いたピンも、そのままドラッグして直せます。地図をタップすると、最後に触ったピンがそこへ動きます。</template>
-          <template v-else>{{ movable[0] }}番をドラッグするか、地図をタップした場所へ置きます。</template>
-          ピンは指について滑らかに動き、ほかのピンにはぶつかって沿うように動きます（重なりません）。地図は何もないところをスライドすると 15 m 先・左右 15 m まで動き、ピンを端まで運ぶと地図も一緒に動きます。
-        </p>
         <FieldMap
           :pins="pins"
           :view="view"
@@ -292,7 +278,7 @@ const fmt2 = (v) => v.toFixed(2)
           <span>移動 {{ activeInfo.moved.toFixed(2) }} m</span>
           <button v-if="activeInfo.moved > 0" class="link" @click="resetActive">元の位置</button>
         </p>
-        <p v-else class="readout muted">直したいピンをタップしてください</p>
+        <p v-else class="readout muted">ピンをタップ</p>
       </div>
     </template>
 
@@ -365,10 +351,6 @@ const fmt2 = (v) => v.toFixed(2)
 }
 .aim-row .label {
   margin: 0;
-}
-.how {
-  font-size: 0.8125rem;
-  color: var(--ink-2);
 }
 .readout {
   display: flex;

@@ -91,7 +91,7 @@ function details() {
 
     <p v-else-if="isGasha" class="note">
       <strong>ガシャ投げ</strong>
-      倒したピンは{{ score }}本。12本狙いとして、12本すべて倒れたら成功に数えます。距離の記録は不要です。
+      倒したピンは{{ score }}本。
     </p>
 
     <template v-else>

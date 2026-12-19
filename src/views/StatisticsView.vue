@@ -180,10 +180,6 @@ function goBack() {
           </div>
 
           <template v-else>
-            <p class="games-note">
-              成功率は1本狙いの投擲で計算しています。1本を狙って複数本倒れたときや、狙いと違うピンが倒れたときは失敗に数えます（デモ版の記録）。ガシャは12本狙いとして、倒したピン数の平均と12本すべて倒れた回数を出します。複数ピン狙いの成功率は、投げ方をタップすると本数ごとに出ます。1つの対戦は、始めてから「同じチームで得点をリセット」やホームに戻るまでの全ゲームです。投げ方をタップするとグラフが開きます。
-            </p>
-
             <article v-for="m in byGame.matches" :key="m.matchId" class="card game-card">
               <header class="game-head">
                 <div class="game-title">
@@ -297,11 +293,6 @@ function goBack() {
 }
 
 /* ----- 対戦ごとの成功率 ----- */
-.games-note {
-  font-size: 0.75rem;
-  color: var(--ink-2);
-  line-height: 1.5;
-}
 .match {
   display: flex;
   flex-direction: column;

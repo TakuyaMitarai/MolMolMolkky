@@ -94,10 +94,7 @@ const baseDate = computed(() => {
 
 <template>
   <section class="group">
-    <p class="intro">
-      記録から学習した確率のモデルを、投げる前の予測と実際の結果で確かめています。比べる相手は、記録を使わない決め打ちの式です。
-      <template v-if="set">（学習した投擲 {{ set.records }}投・作り直し {{ set.ms }} ms）</template>
-    </p>
+    <p v-if="set" class="intro">学習した投擲 {{ set.records }}投</p>
   </section>
 
   <div v-if="!types.length && store.modelBase" class="empty">
@@ -129,7 +126,6 @@ const baseDate = computed(() => {
 
     <section v-if="players.length" class="group">
       <h2 class="label">人ごとのモデル</h2>
-      <p class="note">登録したプレイヤーは本人の記録だけで学んだモデルを使います（全員のモデルはゲスト用）。その投げ方の記録が{{ SHOW_AT }}件たまると、候補に出ます。</p>
       <ul class="who">
         <li v-for="p in players" :key="p.name">
           <b>{{ p.name }}</b>
@@ -210,11 +206,8 @@ const baseDate = computed(() => {
 
   <section class="group save">
     <h2 class="label">モデルの保存</h2>
-    <p class="note">
-      モデルは記録から作り直せます。CSV に書き出すと、記録のない端末にモデルだけ持っていけます。読み込んだモデルからは、それより新しい記録で続きを学習します。
-    </p>
     <p v-if="baseDate" class="note">
-      読み込んだモデル（{{ baseDate }}まで学習済み）から続きを学習しています。
+      読み込んだモデル（{{ baseDate }}まで）
       <button type="button" class="link" @click="store.clearModelBase()">読み込んだモデルを外す</button>
     </p>
     <div class="save-row">

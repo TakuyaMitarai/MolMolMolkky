@@ -7,7 +7,6 @@
 // The aim is not chosen here: it is asked after the pins are entered.
 // The first throw of a game is always a break (ガシャ), so no candidates then.
 import { computed, ref, watch } from 'vue'
-import AppIcon from './AppIcon.vue'
 import { actionLabel, distinctTargets } from '../lib/strategy.js'
 import { SHOW_AT } from '../lib/learning.js'
 
@@ -16,9 +15,8 @@ const props = defineProps({
   candidates: { type: Array, required: true }, // from the search (lib/mcts.js), best first
   progress: { type: Object, default: null }, // { id, iterations, total, done, clear, excluded }
   opening: { type: Boolean, default: false },
-  guest: { type: Boolean, default: false }, // the thrower is a guest (everyone's records count)
 })
-const emit = defineEmits(['adjust', 'target'])
+const emit = defineEmits(['target'])
 
 // three different targets, each with its best throw type — the player's usual
 // one when another type is only within noise of it
@@ -50,13 +48,13 @@ const pct = (p) => `${Math.round(p * 100)}`
       <header class="fc-head">
         <h3>最初の1投</h3>
       </header>
-      <p class="opening">最初はガシャで崩します。候補は2投目から出します。</p>
+      <p class="opening">候補は2投目から</p>
     </template>
     <template v-else>
       <header class="fc-head">
         <h3>候補</h3>
         <span class="fc-sub">勝率の高い順。タップで下の地図に印</span>
-        <span v-if="top.length && progress?.excluded" class="fc-sub">記録が{{ SHOW_AT }}件に届かない投げ方は候補から外しています</span>
+        <span v-if="top.length && progress?.excluded" class="fc-sub">記録{{ SHOW_AT }}件未満の投げ方は除外</span>
         <span v-if="status" :class="['fc-status', 'num', { running: progress && !progress.done }]" role="status">
           {{ status }}
         </span>
@@ -81,14 +79,11 @@ const pct = (p) => `${Math.round(p * 100)}`
         </li>
       </ol>
       <p v-else-if="none" class="hint">
-        候補に出せる投げ方がまだありません。投げ方ごとに{{ guest ? '全員' : '本人' }}の記録が{{ SHOW_AT }}件たまると、その投げ方が候補に出ます。
+        候補に出せる投げ方がまだありません（記録{{ SHOW_AT }}件から）
       </p>
       <p v-else class="hint">候補を計算しています</p>
     </template>
 
-    <button class="adjust" @click="emit('adjust')">
-      <AppIcon name="pencil" :size="16" />ピンの位置を直す
-    </button>
   </section>
 </template>
 
@@ -219,21 +214,4 @@ const pct = (p) => `${Math.round(p * 100)}`
   color: var(--ink-2);
 }
 
-.adjust {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 0 12px;
-  border-radius: 999px;
-  font-size: 0.8125rem;
-  font-weight: 700;
-  color: var(--navy);
-  background: var(--sky-50);
-  box-shadow: inset 0 0 0 1px var(--sky-200);
-}
-.adjust:active {
-  background: var(--sky-100);
-}
 </style>
