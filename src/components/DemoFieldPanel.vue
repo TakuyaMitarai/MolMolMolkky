@@ -79,7 +79,7 @@ const pct = (p) => `${Math.round(p * 100)}`
         </li>
       </ol>
       <p v-else-if="none && progress?.hidden" class="hint">
-        単品で狙える的がありません<template v-if="progress?.excluded">（記録{{ SHOW_AT }}件未満の投げ方は除外）</template>
+        単狙いできる的がありません<template v-if="progress?.excluded">（記録{{ SHOW_AT }}件未満の投げ方は除外）</template>
       </p>
       <p v-else-if="none" class="hint">
         候補に出せる投げ方がまだありません（記録{{ SHOW_AT }}件から）

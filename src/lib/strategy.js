@@ -660,11 +660,11 @@ export function aimLabel(pins) {
 }
 
 /**
- * Label for a candidate: 「9番単品狙い」 (1本狙い) or 「3本狙い（2・3・5）」 (k本狙い).
+ * Label for a candidate: 「9番単狙い」 (1本狙い) or 「3本狙い（2・3・5）」 (k本狙い).
  * A 1本狙い that wins mostly by knocking several pins is not a candidate at all
  * (lib/mcts.js): a throw meant for several pins is suggested as a k本狙い.
  */
 export function actionLabel(action) {
   if (action.kind === 'multi') return `${action.pins.length}本狙い（${action.pins.join('・')}）`
-  return `${action.pins[0]}番単品狙い`
+  return `${action.pins[0]}番単狙い`
 }

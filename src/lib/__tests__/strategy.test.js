@@ -297,11 +297,11 @@ describe('a 1本狙い that wins mostly by knocking several pins is not suggeste
     expect(res.every((r) => r.action.kind === 'multi' || r.winFrom.single >= r.winFrom.spread)).toBe(true)
   })
 
-  it('an isolated pin that finishes the game stays, labelled 単品狙い', () => {
+  it('an isolated pin that finishes the game stays, labelled 単狙い', () => {
     const res = recommend({ game: duel(38, 30), field, skillOf, iterations: 1500, minData: 0 })
     const twelve = singles(res, 12).find((r) => r.action.type === '横投げ')
     expect(twelve).toBeTruthy()
     expect(twelve.winFrom.single).toBeGreaterThan(twelve.winFrom.spread)
-    expect(actionLabel(twelve.action)).toBe('12番単品狙い')
+    expect(actionLabel(twelve.action)).toBe('12番単狙い')
   })
 })
