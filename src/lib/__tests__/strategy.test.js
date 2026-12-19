@@ -277,3 +277,29 @@ describe('recommend', () => {
     expect(Math.max(...multi.map((r) => r.action.pins.length))).toBeLessThanOrEqual(3)
   })
 })
+
+describe('how a 1本狙い is labelled: 単品狙い or 起点の複数ピン狙い', () => {
+  const sk = buildSkill([])
+  const skillOf = () => sk
+  // a tight cluster (1 and 2 in front, 10 and 4 behind them, 6 behind 4) and the rest apart
+  const P = { 1: [-0.03, 4.0], 2: [0.029, 4.0], 10: [0, 4.051], 4: [0.059, 4.051], 6: [0.088, 4.102], 5: [-0.224, 4.177], 3: [-0.196, 4.22],
+    11: [-1.26, 5.7], 7: [-0.64, 5.44], 8: [0.31, 5.75], 9: [0.59, 4.95], 12: [1.61, 5.05] }
+  const field = Object.entries(P).map(([n, [x, y]]) => ({ n: +n, x, y }))
+  const pick = (res, n) => res.find((r) => r.action.kind === 'single' && r.action.pins[0] === n && r.action.type === '横投げ')
+
+  it('a pin in the cluster wins by knocking several pins: 起点の複数ピン狙い', () => {
+    const res = recommend({ game: duel(23, 24), field, skillOf, iterations: 1500, minData: 0 })
+    const four = pick(res, 4)
+    expect(four.style).toBe('spread')
+    expect(four.winFrom.spread).toBeGreaterThan(four.winFrom.single)
+    expect(four.reason.text).not.toContain('50点')
+  })
+
+  it('an isolated pin that finishes the game is a 単品狙い even when its own chance is small', () => {
+    // 12 is far and alone: 12だけ is what wins at 38
+    const res = recommend({ game: duel(38, 30), field, skillOf, iterations: 1500, minData: 0 })
+    const twelve = pick(res, 12)
+    expect(twelve.style).toBe('single')
+    expect(twelve.winFrom.single).toBeGreaterThan(twelve.winFrom.spread)
+  })
+})

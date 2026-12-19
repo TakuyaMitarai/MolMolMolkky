@@ -96,6 +96,17 @@ function lastStanding(s) {
   return -1
 }
 
+// What the first throw did, for where a candidate's wins come from:
+//   single  only the aimed pin (k本狙い: exactly k)   spread  two pins or more
+//   stray   one other pin                              zero    nothing
+function firstClass(action, fallen) {
+  if (!fallen.length) return 'zero'
+  if (action.kind === 'multi' && fallen.length === action.pins.length) return 'single'
+  if (fallen.length >= 2) return 'spread'
+  return action.kind !== 'multi' && fallen[0] === action.pins[0] ? 'single' : 'stray'
+}
+const emptyBy = () => ({ single: 0, spread: 0, stray: 0, zero: 0 })
+
 function newNode(team, teams) {
   return { team, N: 0, W: new Float64Array(teams), actions: null, prior: null, children: [] }
 }
@@ -165,7 +176,8 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
 
   // ----- the root: one throw of every candidate, with the same random numbers -----
   const first = actions.map((action) => {
-    const tally = { success: 0, other: 0, zero: 0, otherPins: 0 }
+    const tally = { success: 0, other: 0, zero: 0, otherPins: 0, spread: 0 }
+    const by = emptyBy() // the value, split by what the throw did
     let value = 0
     let finishNow = 0
     let oppFinish = 0
@@ -181,24 +193,26 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       const f = res.fallen
       count += f.length
       gain += res.gain
+      const cls = firstClass(action, f)
       if (!f.length) tally.zero += 1
       else if (action.kind === 'multi' ? f.length === k : f.length === 1 && f[0] === action.pins[0]) tally.success += 1
       else {
         tally.other += 1
         tally.otherPins += f.length
       }
+      if (cls === 'spread') tally.spread += 1
+      let v
       if (res.won) {
-        value += 1
+        v = 1
         finishNow += 1
-        continue
+      } else if (activeCount(s) <= 1) v = s.out[cur] ? 0 : 1
+      else {
+        const next = nextTeam(s, cur)
+        v = shares(s, next, (team) => skillOf(team, thrown[team]))[cur]
+        if (hasOpp && !s.out[opp]) oppFinish += finishChance(s, opp, skillOf(opp, thrown[opp]))
       }
-      if (activeCount(s) <= 1) {
-        value += s.out[cur] ? 0 : 1
-        continue
-      }
-      const next = nextTeam(s, cur)
-      value += shares(s, next, (team) => skillOf(team, thrown[team]))[cur]
-      if (hasOpp && !s.out[opp]) oppFinish += finishChance(s, opp, skillOf(opp, thrown[opp]))
+      value += v
+      by[cls] += v
     }
     return {
       value: value / FIRST_DRAWS,
@@ -206,10 +220,12 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       oppAfter: hasOpp ? oppFinish / FIRST_DRAWS : 0,
       expCount: count / FIRST_DRAWS,
       avgGain: gain / FIRST_DRAWS,
+      by,
       outcome: {
         success: tally.success / FIRST_DRAWS,
         other: tally.other / FIRST_DRAWS,
         zero: tally.zero / FIRST_DRAWS,
+        spread: tally.spread / FIRST_DRAWS,
         otherPins: tally.other ? tally.otherPins / tally.other : 0,
       },
     }
@@ -268,6 +284,8 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
     let node = root
     let t = cur
     let winner = null
+    let rootChance = null // the root candidate tried, and what its throw did
+    let rootClass = null
     for (;;) {
       if (!node.actions) {
         const d = deepActions(s, t, skillOf(t, thrown[t]))
@@ -280,6 +298,10 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       const sk = skillOf(t, thrown[t])
       const res = throwOnce(s, t, node.actions[a], sk, rng)
       thrown[t] += 1
+      if (node === root) {
+        rootChance = chance
+        rootClass = firstClass(node.actions[a], res.fallen)
+      }
       path.push(node, chance)
       if (res.won) {
         winner = t
@@ -309,6 +331,7 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       n.N += 1
       for (let k = 0; k < T; k++) n.W[k] += reward[k]
     }
+    if (rootChance) (rootChance.by ??= emptyBy())[rootClass] += reward[cur]
   }
 
   // ----- stopping early: is the best throw clearly ahead? -----
@@ -353,9 +376,23 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       const c = multi ? multiChances(base, action.pins, action.type, mySkill) : singleChances(base, action.pins[0], action.type, mySkill)
       const dist = multi ? c.g.d : Math.hypot(base.xs[action.pins[0]], base.ys[action.pins[0]])
       const winProb = visits ? ch.W[cur] / visits : f.value
+      // where the wins come from: the aimed pin alone, or two pins or more —
+      // a 1本狙い whose wins come mostly from several pins is shown as
+      // 「n番起点の複数ピン狙い」, otherwise 「n番単品狙い」 (the throw's own
+      // chances do not decide it: a rare clean hit can still be what wins)
+      const by = visits && ch.by ? ch.by : f.by
+      const nBy = visits && ch.by ? visits : FIRST_DRAWS
+      const winFrom = { single: by.single / nBy, spread: by.spread / nBy }
+      let style = null
+      if (!multi) {
+        if (winFrom.single > 0 || winFrom.spread > 0) style = winFrom.spread > winFrom.single ? 'spread' : 'single'
+        else style = f.outcome.spread > f.outcome.success ? 'spread' : 'single'
+      }
       return {
         dataCount: dataOf(action),
         action,
+        style,
+        winFrom,
         visits,
         searched: visits >= minVisits,
         winProb,

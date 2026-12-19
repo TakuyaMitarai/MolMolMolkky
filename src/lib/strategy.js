@@ -643,6 +643,8 @@ export function reasonFor(r, myScore, danger = false) {
     if (myScore + a.pins.length === TARGET) return lead('上がり', `${a.pins.length}本で50点`)
     return { kind: '複数', text: what, plain: `${a.pins.length}本をまとめて倒す` }
   }
+  // 「n番起点の複数ピン狙い」: what n alone would score is beside the point
+  if (r.style === 'spread') return { kind: '崩し', text: what, plain: '周りも倒して点を取る' }
   if (after === TARGET) return lead('上がり', 'これで50点')
   if (after > TARGET && !r.crowded) return lead('超過', `${after}点で25点に戻る危険`)
   if (r.hasOpp && r.oppBefore - r.oppAfter >= 0.08) {
@@ -659,7 +661,12 @@ export function aimLabel(pins) {
   return pins.length === 1 ? `${pins[0]}番` : pins.join('・')
 }
 
-/** Label for a candidate: "9番" (1本狙い) or "3本狙い（2・3・5）" (k本狙い). */
-export function actionLabel(action) {
-  return action.kind === 'multi' ? `${action.pins.length}本狙い（${action.pins.join('・')}）` : aimLabel(action.pins)
+/**
+ * Label for a candidate: a 1本狙い is 「9番単品狙い」, or 「9番起点の複数ピン狙い」
+ * when its wins come mostly from knocking several pins (style 'spread', from the
+ * search); a k本狙い is 「3本狙い（2・3・5）」.
+ */
+export function actionLabel(action, style = 'single') {
+  if (action.kind === 'multi') return `${action.pins.length}本狙い（${action.pins.join('・')}）`
+  return style === 'spread' ? `${action.pins[0]}番起点の複数ピン狙い` : `${action.pins[0]}番単品狙い`
 }

@@ -65,7 +65,7 @@ const pct = (p) => `${Math.round(p * 100)}`
             <span class="c-rank num">{{ i + 1 }}</span>
             <span class="c-main">
               <span class="c-aim">
-                <b>{{ actionLabel(c.action) }}</b>
+                <b>{{ actionLabel(c.action, c.style) }}</b>
                 <span class="c-type">{{ c.action.type }}</span>
                 <span v-if="i > 0 && c.close" class="tag outline">ほぼ同じ</span>
               </span>
