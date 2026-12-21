@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { initialField, pinOf } from '../field.js'
-import { buildSkill, defaultHitRate, skillsForGame, targetFell } from '../skill.js'
+import { buildSkill, defaultReach, skillsForGame, targetFell } from '../skill.js'
 import { throwOnce, mulberry32, candidateActions, candidateTypes, distinctTargets, makeState, singleChances, actionLabel } from '../strategy.js'
 import { recommend, createSearch } from '../mcts.js'
 import { buildFlights } from '../flight.js'
@@ -21,16 +21,38 @@ function duel(scoreA, scoreB) {
 }
 
 describe('skill model', () => {
-  it('falls back to the default curve without data and shrinks small samples', () => {
+  it('falls back to the default curve without data, and reaches less the farther the pin', () => {
     const none = buildSkill([])
-    expect(none.hitRate('横投げ', 4)).toBeCloseTo(defaultHitRate(4), 5)
+    expect(none.reach('横投げ', 4)).toBeCloseTo(defaultReach('横投げ', 4), 5)
     const good = buildSkill(
       Array.from({ length: 30 }, () =>
         createThrowRecord({ throwTypeName: '横投げ', distance: 8, score: 5, isSuccessful: true })
       )
     )
-    expect(good.hitRate('横投げ', 8)).toBeGreaterThan(defaultHitRate(8) + 0.2)
+    expect(good.reach('横投げ', 8)).toBeGreaterThan(defaultReach('横投げ', 8) + 0.1)
     expect(good.preferredType).toBe('横投げ')
+    // even a player who never missed reaches a far pin less often than a near one
+    expect(good.reach('横投げ', 4)).toBeGreaterThan(good.reach('横投げ', 7))
+    expect(good.reach('横投げ', 7)).toBeGreaterThan(good.reach('横投げ', 8))
+  })
+
+  it('does not read short throws at crowded pins as a worse aim', () => {
+    // every throw at 4 m went at a pin with another right in front of it (hard to take alone),
+    // every throw at 7 m at a lone pin; both were missed as often as the board explains
+    const rack = (n) => [
+      { n, x: 0, y: 4.1 },
+      { n: n === 1 ? 2 : 1, x: 0.01, y: 4.04 }, // right in front
+      ...Array.from({ length: 10 }, (_, i) => ({ n: i + 3, x: 3 + i, y: 9 })),
+    ]
+    const near = Array.from({ length: 40 }, (_, i) =>
+      createThrowRecord({ throwTypeName: '横投げ', distance: 4.1, score: i < 2 ? 1 : 2, isSuccessful: i < 2, distanceSource: 'coord', aim: { pins: [1], x: 0, y: 4.1 }, fieldBefore: rack(1) })
+    )
+    const far = Array.from({ length: 40 }, (_, i) =>
+      createThrowRecord({ throwTypeName: '横投げ', distance: 7, score: i < 30 ? 1 : 0, isSuccessful: i < 30 })
+    )
+    const sk = buildSkill([...near, ...far])
+    expect(sk.reach('横投げ', 4.1)).toBeGreaterThan(sk.reach('横投げ', 7))
+    expect(sk.reach('横投げ', 4.1)).toBeGreaterThan(0.85)
   })
 
   it('learns how far fallen pins travel from coordinate records', () => {
@@ -57,9 +79,9 @@ describe('skill model', () => {
     })
     expect(targetFell(multi)).toBe(true) // the pin did fall…
     const sk = buildSkill(Array.from({ length: 30 }, () => ({ ...multi })))
-    expect(sk.hitRate('横投げ', 4)).toBeLessThan(0.5) // …but it is not a hit (30 misses pull it down)
+    expect(sk.reach('横投げ', 4)).toBeLessThan(0.75) // …but it is not a hit (30 misses pull it down)
     const clean = { ...multi, score: 5, fallen: [5], isSuccessful: true }
-    expect(buildSkill(Array.from({ length: 30 }, () => ({ ...clean }))).hitRate('横投げ', 4)).toBeGreaterThan(0.9)
+    expect(buildSkill(Array.from({ length: 30 }, () => ({ ...clean }))).reach('横投げ', 4)).toBeGreaterThan(0.9)
   })
 
   it('rates a type the player never threw by their own level, not by everyone else’s', () => {
@@ -70,8 +92,8 @@ describe('skill model', () => {
       Array.from({ length: 40 }, (_, i) => createThrowRecord({ throwTypeName: '横投げ', distance: 5, score: 5, isSuccessful: i % 2 === 0 })),
       everyone
     )
-    expect(weak.hitRate('横投げ', 5)).toBeLessThan(0.7)
-    expect(weak.hitRate(HIGH_FLY, 5)).toBeLessThan(weak.hitRate('横投げ', 5) + 0.05)
+    expect(weak.reach('横投げ', 5)).toBeLessThan(0.8) // half of them hit: reach ≈ 0.5 ÷ 0.85, pulled toward everyone
+    expect(weak.reach(HIGH_FLY, 5)).toBeLessThan(weak.reach('横投げ', 5) + 0.05)
   })
 
   it('gives guests the average player', () => {
@@ -94,7 +116,7 @@ describe('simulation rules', () => {
       misses: [0, 0],
       out: [false, false],
     }
-    const sure = { hitRate: () => 1, move: () => ({ along: 0.5, alongSd: 0, lateralSd: 0 }), gashaMean: 3 }
+    const sure = { reach: () => 1, move: () => ({ along: 0.5, alongSd: 0, lateralSd: 0 }), gashaMean: 3 }
     for (let n = 1; n <= 12; n++) s.xs[n] = n * 2 // far apart: no collateral
     const r1 = throwOnce(s, 0, { kind: 'single', pins: [5], type: '横投げ' }, sure, mulberry32(1))
     expect(r1.won).toBe(true)
@@ -114,7 +136,7 @@ describe('simulation rules', () => {
     }))
     const flights = buildFlights([{ throwTypeName: [], throwRecords: recs }])
     expect(flights.count('横投げ', 'hit')).toBe(300)
-    const sure = { hitRate: () => 1, move: () => ({ along: 0.5, alongSd: 0, lateralSd: 0 }), flights }
+    const sure = { reach: () => 1, move: () => ({ along: 0.5, alongSd: 0, lateralSd: 0 }), flights }
     const land = (extra = []) => {
       const s = { xs: new Float64Array(13), ys: new Float64Array(13), scores: [0, 0], misses: [0, 0], out: [false, false] }
       for (let n = 1; n <= 12; n++) {

@@ -2,15 +2,22 @@
 // strategy simulation draws from. Few records are pulled toward a prior: the
 // average of everyone ("平均プレイヤー"), and below that a built-in default.
 //
-//   hit rate   by throw type and distance (kernel-weighted, shrunk: m = 10).
-//              A hit is a success: the aimed pin fell and nothing else did
-//              (one pin is the only thing a 一品狙い aims at). A throw that also
-//              brought down other pins is a miss here.
-//              The player's main type (most used) is pulled toward the average
-//              player's; every other type is pulled toward the player's main
-//              type, adjusted by how the average player compares the two. So a
-//              type someone has never thrown rates like their usual throw, not
-//              like everyone else's.
+//   reach      by throw type and distance: how often the stick reaches an
+//              isolated pin. The sideways aim error grows with distance (an
+//              angle a): σ(d) = a·d, and an isolated pin is reached when it is
+//              within the stick's half-width + the pin's radius H (physics.js
+//              stickOf), and 3 % of throws go wrong whatever the aim:
+//              r(d) = 0.97 × (2Φ(H / (a·d)) − 1) — so a farther pin is always
+//              reached a little less often, even by someone who never missed.
+//              a is fitted to the player's 1本狙い of that type: each throw's
+//              chance of "only the target" comes from the stick on the board it
+//              was thrown at (physics.js stickOutcomes) — short throws usually
+//              go at crowded pins, which are hard to take alone without being a
+//              worse aim, so the fit must not read them as misses of a bad aim.
+//              Pulled toward a prior: the player's main type (most used) toward
+//              the average player's; every other type toward the player's main
+//              type, scaled as the average player's two types compare. So a type
+//              someone has never thrown rates like their usual throw.
 //   miss rate  share of 0-point throws
 //   movement   how far a fallen pin travels (along / across the throw), by type
 //   gasha      how many pins a ガシャ throw knocks down on average
@@ -19,19 +26,24 @@
 // distance picked by hand in older versions — both are just `record.distance`.
 
 import { GASHA, LOW_FLY, HIGH_FLY, isRated } from './throwTypes.js'
-import { cleanShare } from './physics.js'
+import { stickOf, stickGeometry, stickOutcomes, collateralOf, normCdf } from './physics.js'
 import { modelsFor } from './learning.js'
 import { buildFlights } from './flight.js'
 
 const SHRINK_M = 10
 const MOVE_K = 5
-const KERNEL_SD = 0.6 // m
-const TABLE_STEP = 0.1 // m
-const TABLE_MAX = 15 // m
 const MISS_DEFAULT = 0.12
-// how crowded the pins a player aimed at were, on average (chance that others
-// fall with the aimed pin) — when nothing is known yet
+// a record without the board it was thrown at: this share of reached throws
+// is taken to end as more than the target
 const CROWD_DEFAULT = 0.15
+// the aim error (angle a, σ = a·d) when nothing is known: by how the stick
+// meets the pins (physics.js stickOf) — about 96 % at 4 m and 75 % at 7 m for
+// 横投げ, 94 % and 71 % for 縦投げ
+const AIM_DEFAULT = { wide: 0.017, narrow: 0.0075, low: 0.02, high: 0.025 }
+const AIM_PRIOR_SD = 0.3 // spread of the prior, in log a
+const AIM_RATIO = [0.5, 2] // a type compared with the main one, as far as the prior goes
+const AIM_GRID = Array.from({ length: 61 }, (_, i) => Math.exp(Math.log(0.002) + (i / 60) * Math.log(0.12 / 0.002)))
+export const MAX_REACH = 0.97 // nobody reaches the pin every time: 3 % go wrong whatever the aim
 const GASHA_DEFAULT_MEAN = 4
 const DEFAULT_TYPE = '横投げ'
 
@@ -59,26 +71,59 @@ export function targetFell(r) {
   return !!r.isSuccessful
 }
 
-/** Built-in hit rate when nobody has data yet: ~92 % at the rack, falling with distance. */
-export function defaultHitRate(d) {
-  return clamp(0.92 - 0.075 * (d - 3.5), 0.2, 0.92)
+/** Reach of an isolated pin at distance d with aim error a (σ = a·d) for a throw type. */
+export function reachAt(type, d, a) {
+  const H = stickOf(type).half + 0.0295
+  const sigma = Math.max(1e-4, a * Math.max(0.5, d))
+  return MAX_REACH * (2 * normCdf(H / sigma) - 1)
 }
 
-// Weighted pool-adjacent-violators: the closest non-increasing sequence, where
-// spots backed by more throws move less. Works in place.
-function decreasingFit(values, weights) {
-  const blocks = [] // { v, w, len }
-  for (let i = 0; i < values.length; i++) {
-    blocks.push({ v: values[i], w: weights[i], len: 1 })
-    while (blocks.length > 1 && blocks[blocks.length - 2].v < blocks[blocks.length - 1].v) {
-      const b = blocks.pop()
-      const a = blocks.pop()
-      const w = a.w + b.w
-      blocks.push({ v: (a.v * a.w + b.v * b.w) / w, w, len: a.len + b.len })
-    }
+/** Built-in reach when nothing is known yet, by throw type and distance. */
+export function defaultReach(type, d) {
+  return reachAt(type, d, AIM_DEFAULT[stickOf(type).key])
+}
+
+// The board a 1本狙い was thrown at, as the fit needs it (cached per record).
+const boards = new WeakMap()
+function boardOf(r) {
+  if (boards.has(r)) return boards.get(r)
+  let b = null
+  const n = r.aim?.pins?.length === 1 ? r.aim.pins[0] : null
+  if (n != null && Array.isArray(r.fieldBefore) && r.fieldBefore.some((p) => p.n === n)) {
+    const geo = stickGeometry(r.fieldBefore, n, r.throwTypeName)
+    if (geo) b = { geo, collateral: collateralOf(r.fieldBefore, n) }
   }
-  let i = 0
-  for (const b of blocks) for (let k = 0; k < b.len; k++) values[i++] = b.v
+  boards.set(r, b)
+  return b
+}
+
+// log P(what happened) of a record — success or not — for each aim error on
+// the grid: P(only the target) on its board (cached per record)
+const tables = new WeakMap()
+function logChances(r) {
+  if (tables.has(r)) return tables.get(r)
+  const b = boardOf(r)
+  const t = new Float64Array(AIM_GRID.length)
+  for (let i = 0; i < AIM_GRID.length; i++) {
+    const reach = reachAt(r.throwTypeName, Number(r.distance), AIM_GRID[i])
+    const p = clamp(b ? stickOutcomes(b.geo, reach, b.collateral).single[0] : reach * (1 - CROWD_DEFAULT), 1e-4, 1 - 1e-4)
+    t[i] = r.isSuccessful ? Math.log(p) : Math.log(1 - p)
+  }
+  tables.set(r, t)
+  return t
+}
+
+// The aim error a that best explains these throws, with a log-normal prior
+// around a0: the most likely a on the log grid.
+function fitAim(rs, a0) {
+  const ll = AIM_GRID.map((a) => -0.5 * ((Math.log(a) - Math.log(a0)) / AIM_PRIOR_SD) ** 2)
+  for (const r of rs) {
+    const t = logChances(r)
+    for (let i = 0; i < ll.length; i++) ll[i] += t[i]
+  }
+  let best = 0
+  for (let i = 1; i < ll.length; i++) if (ll[i] > ll[best]) best = i
+  return AIM_GRID[best]
 }
 
 // Throw types by how often they were used, most used first.
@@ -96,64 +141,38 @@ export function buildSkill(records = [], prior = null) {
   const recs = records.filter((r) => r && r.throwTypeName)
   const rated = recs.filter((r) => isRated(r) && Number(r.distance) > 0)
 
-  const size = Math.round(TABLE_MAX / TABLE_STEP) + 1
-  // kernel-weighted rate of `rs`, shrunk toward p0(d), never rising with distance
-  function smooth(rs, p0) {
-    const t = new Float64Array(size)
-    const weight = new Float64Array(size)
-    for (let i = 0; i < size; i++) {
-      const d = i * TABLE_STEP
-      let s = 0
-      let n = 0
-      for (const r of rs) {
-        const w = Math.exp(-((Number(r.distance) - d) ** 2) / (2 * KERNEL_SD * KERNEL_SD))
-        n += w
-        if (r.isSuccessful) s += w
-      }
-      t[i] = (s + SHRINK_M * p0(d)) / (n + SHRINK_M)
-      weight[i] = n + SHRINK_M
-    }
-    decreasingFit(t, weight) // farther is never easier
-    return t
-  }
-  const at = (t, d) => t[clamp(Math.round(d / TABLE_STEP), 0, t.length - 1)]
-
   const usedTypes = typesByUse(rated)
   const preferredType = usedTypes[0] ?? prior?.preferredType ?? DEFAULT_TYPE
 
-  const tables = new Map()
-  function table(type) {
-    if (tables.has(type)) return tables.get(type)
-    const rs = rated.filter((r) => r.throwTypeName === type)
-    let p0
-    if (type === preferredType) {
-      p0 = (d) => (prior ? prior.hitRate(type, d) : defaultHitRate(d))
-    } else {
-      const main = table(preferredType)
-      // how the average player does with this type compared with the main one
-      const factor = (d) =>
-        prior ? clamp(prior.hitRate(type, d) / Math.max(0.05, prior.hitRate(preferredType, d)), 0.5, 1.5) : 1
-      p0 = (d) => clamp(at(main, d) * factor(d), 0.02, 0.98)
+  // the aim error a of each throw type (σ = a·d), fitted to the 1本狙い of that type
+  const aims = new Map()
+  function aimError(type) {
+    if (type === GASHA) type = preferredType
+    if (aims.has(type)) return aims.get(type)
+    let a0
+    if (type === preferredType) a0 = prior ? prior.aimError(type) : AIM_DEFAULT[stickOf(type).key]
+    else {
+      // the player's main type, scaled as the average player's two types compare
+      const ratio = prior
+        ? clamp(prior.aimError(type) / prior.aimError(preferredType), AIM_RATIO[0], AIM_RATIO[1])
+        : AIM_DEFAULT[stickOf(type).key] / AIM_DEFAULT[stickOf(preferredType).key]
+      a0 = aimError(preferredType) * ratio
     }
-    const t = smooth(rs, p0)
-    tables.set(type, t)
-    return t
+    const rs = byType.get(type) ?? []
+    const a = rs.length ? fitAim(rs, a0) : a0
+    aims.set(type, a)
+    return a
+  }
+  const byType = new Map()
+  for (const r of rated) {
+    if (!byType.has(r.throwTypeName)) byType.set(r.throwTypeName, [])
+    byType.get(r.throwTypeName).push(r)
   }
 
-  function hitRate(type, d) {
-    return at(table(type === GASHA ? preferredType : type), d)
+  /** How often this player's stick reaches an isolated pin at distance d. */
+  function reach(type, d) {
+    return reachAt(type === GASHA ? preferredType : type, d, aimError(type))
   }
-
-  // How crowded this player's targets were: their success rate was measured on
-  // such pins, so reach = success ÷ (1 − this). Taken from the field before each
-  // 一品狙い (fieldBefore) with the stick of its throw type — the share of a
-  // reached throw that does not end as "only the target" (physics.js
-  // cleanShare) — pulled toward everyone's value while there are few.
-  const crowds = rated
-    .filter((r) => Array.isArray(r.fieldBefore) && r.aim?.pins?.length === 1)
-    .map((r) => Math.min(0.9, Math.max(0, 1 - cleanShare(r.fieldBefore, r.aim.pins[0], r.throwTypeName))))
-  const crowdPrior = prior ? prior.crowdBase : CROWD_DEFAULT
-  const crowdBase = (crowds.reduce((a, b) => a + b, 0) + SHRINK_M * crowdPrior) / (crowds.length + SHRINK_M)
 
   const missPrior = prior ? prior.missRate : MISS_DEFAULT
   const misses = rated.filter((r) => Number(r.score) === 0).length
@@ -199,7 +218,7 @@ export function buildSkill(records = [], prior = null) {
   for (const r of recs) if (r.throwTypeName !== GASHA) counts.set(r.throwTypeName, (counts.get(r.throwTypeName) ?? 0) + 1)
   const usage = { counts, total: [...counts.values()].reduce((a, b) => a + b, 0) }
 
-  return { uid: ++skillIds, hitRate, missRate, crowdBase, preferredType, usedTypes, move, gashaMean, count, usage, total: recs.length }
+  return { uid: ++skillIds, reach, aimError, missRate, preferredType, usedTypes, move, gashaMean, count, usage, total: recs.length }
 }
 
 /** The average player: everyone's records pooled (used for guests and as the prior). */
@@ -237,7 +256,7 @@ export function skillsForGame(game, users = [], modelSet = null) {
 
 /** Reach (stand-in) of a player, as the learned 一品狙い models start from it. */
 export function reachOf(skill) {
-  return (type, d) => Math.min(0.97, skill.hitRate(type, d) / (1 - skill.crowdBase))
+  return (type, d) => skill.reach(type, d)
 }
 
 /** The players as the learning replays them: [{ name, records, reachOf }]. */

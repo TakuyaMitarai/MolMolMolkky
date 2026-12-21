@@ -77,10 +77,9 @@ function gauss(rng) {
 
 const MAX_REACH = 0.97 // nobody reaches the pin every time
 
-/** P(pin n falls at all), stand-in: the player's success rate over how crowded their targets usually were. */
+/** P(the stick reaches pin n), stand-in: the player's reach of an isolated pin at its distance (skill.js). */
 function reachStart(s, n, type, skill) {
-  const p = skill.hitRate(type, Math.hypot(s.xs[n], s.ys[n]))
-  return Math.min(MAX_REACH, p / (1 - (skill.crowdBase ?? 0.15)))
+  return Math.min(MAX_REACH, skill.reach(type, Math.hypot(s.xs[n], s.ys[n])))
 }
 
 // the field as [{ n, x, y }] and each target's surroundings, cached until pins move
