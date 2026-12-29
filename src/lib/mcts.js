@@ -4,42 +4,48 @@
 // The tree
 //   decision node   a thrower (a team) chooses a throw
 //   chance node     that throw was made; what happens is drawn from the models
-//                   (lib/strategy.js throwOnce: which pins fall, where they land),
-//                   and the branches are told apart by the points it scored
-//                   (0 = a miss … 12). Pin positions still differ from one visit
-//                   to the next (open loop): a node stands for "these throws,
-//                   with these points", not one exact field.
-//   values          every node keeps the wins of every team; each thrower
-//                   chooses for their own team (multi-player, max^n)
+//                   (lib/strategy.js throwOnce: which pins fall, where they land).
+//                   The branches are told apart by the points it scored and by
+//                   whether each team's finishing pin stands free, half free or
+//                   stuck (signature). Pin positions still differ from one visit
+//                   to the next (open loop).
+//   choices         looked up anew at every visit, for the field as it is then
+//                   (lib/lookahead.js quickActions: the best DEEP_K by the state
+//                   they leave), so a pin that is free this time is a choice this
+//                   time, whatever the first visit looked like
+//   values          every node keeps the wins of every team; each thrower always
+//                   takes the best throw for their own team (max^n)
 //
 // One iteration (all seeded: the same field, scores and iteration count give
 // the same answer on every device)
 //   1. selection   from the root, each thrower takes the throw with the best
-//                  PUCT score: its win rate so far + C · prior · √N / (1 + n).
+//                  PUCT score: its value + C · prior · √N / (1 + n). At the root
+//                  the value is its win rate so far; below it is the quick look
+//                  at this very field, corrected by how the tries of that throw
+//                  ended compared with their quick looks.
 //                  At the root a candidate is tried at least √(2 · prior · N)
-//                  times, so the runners-up get a reliable win rate too.
+//                  times, and from FOCUS_FROM on the best three targets — the
+//                  ones the screen shows — get FOCUS_SHARE of the tries each: a win rate
+//                  from a few dozen tries is noisy, and too high, because the
+//                  opponent's good replies have not been found yet.
 //   2. expansion   the first time a branch is reached, a node is added
-//   3. play-out    from there everyone throws by a simple rule (lib/strategy.js
-//                  rolloutAction) until someone reaches exactly 50 — over 50
-//                  goes back to 25, three misses in a row and the team is out
+//   3. play-out    from there everyone takes the best throw by the quick look
+//                  until someone reaches exactly 50 — over 50 goes back to 25,
+//                  three misses in a row and the team is out
 //   4. backup      the winner's win is added to every node on the way
-// It runs up to DEFAULT_ITERATIONS, and stops early (checked every 500, from
-// 2000 on) once the best target is ahead of every other target by 3 standard
-// errors (other types at the same target may stay close).
+// It runs up to DEFAULT_ITERATIONS, and stops early (checked every 500) once the
+// best three targets have their tries and the best one is ahead of every other
+// target by 3 standard errors (other types at the same target may stay close).
 //
 // Candidates: only throws whose model has at least SHOW_AT (50) throws of data
 // — the thrower's own model, or everyone's for a guest (`minData`; the tests
 // pass 0). The rest are left out; with none left there is no suggestion.
 //
-// Priors
-//   root           every candidate (1本狙い at each pin and type, k本狙い at the
-//                  best groups) is first played FIRST_DRAWS times for one throw
-//                  only (the same random numbers for every candidate): how often
-//                  it succeeds / scores nothing, and the state it leaves, valued
-//                  by a quick share of the win. The prior is a softmax of that.
-//   deeper         the thrower's usual type at every pin, and k本狙い at the
-//                  tightest groups when exactly k pins would finish; the best
-//                  DEEP_K by a quick value.
+// The prior at the root: every candidate (1本狙い at each pin and type, k本狙い at
+// the best groups) is first played FIRST_DRAWS times for one throw only (the
+// same random numbers for every candidate): how often it succeeds / scores
+// nothing, and the state it leaves, valued by lookahead.js evaluate. The prior
+// is a softmax of that.
 //
 // Pure functions: no Vue, no store. Runs in a Web Worker in the app
 // (src/workers/search.worker.js) and directly in the tests.
@@ -52,27 +58,30 @@ import {
   nextTeam,
   activeCount,
   finishChance,
-  shares,
   seedOf,
   candidateActions,
   candidateTypes,
   pruneGroups,
-  pinGroups,
+  packGroup,
+  distinctTargets,
   singleChances,
   multiChances,
-  greedyType,
-  rolloutAction,
   mulberry32,
   reasonFor,
 } from './strategy.js'
-import { isFly } from './throwTypes.js'
+import { evaluate, finishOf, quickActions, quickThrow } from './lookahead.js'
 import { SHOW_AT } from './learning.js'
 
-export const DEFAULT_ITERATIONS = 10000 // at most; it stops sooner once the best throw is clear
-const MIN_ITERATIONS = 2000 // before stopping early
+export const DEFAULT_ITERATIONS = 15000 // at most; it stops sooner once the best throw is clear
 const CHECK_EVERY = 500
-const C_PUCT = 1.3
-const FPU = 0.06 // an untried throw is valued a little under its parent
+const FOCUS = 3 // targets the screen shows…
+const FOCUS_FROM = 1000 // …known well enough to pick them from here on
+const FOCUS_EVERY = 250 // picked again this often
+const FOCUS_SHARE = 2 / 15 // of all the tries for each of them (2,000 of 15,000)
+const C_PUCT = 1.3 // at the root
+const C_DEEP = 0.6 // below it (the quick look already tells good throws from bad)
+const FPU = 0.06 // an untried root throw is valued a little under its parent
+const LOOK_WEIGHT = 3 // below the root: the quick look counts like this many tries
 const PRIOR_TEMP = 0.06 // softmax temperature of the priors below the root
 const ROOT_TEMP = 0.15 // flatter at the root: every candidate should get a fair look
 const FORCED_K = 2 // root: a candidate gets at least √(K · prior · N) tries (forced play-outs)
@@ -117,45 +126,38 @@ function spreadsForWins(by, outcome) {
   return outcome.spread > outcome.success
 }
 
-function newNode(team, teams) {
-  return { team, N: 0, W: new Float64Array(teams), actions: null, prior: null, children: [] }
+const newChance = (teams) => ({ N: 0, W: new Float64Array(teams), diff: 0, kids: new Map() })
+const newNode = (teams) => ({ N: 0, W: new Float64Array(teams), children: new Map() })
+const keyOf = (a) => (a.kind === 'single' ? a.pins[0] : 100 + a.k)
+
+/** The best throws of a node for the field as it is now, best first, with priors. */
+function choices(s, t, skill, skillOf) {
+  const list = quickActions(s, t, skill, skillOf, nextTeam(s, t))
+  list.sort((a, b) => b.v - a.v)
+  if (list.length > DEEP_K) list.length = DEEP_K
+  const prior = softmax(
+    list.map((x) => x.v),
+    PRIOR_TEMP
+  )
+  for (let i = 0; i < list.length; i++) list[i].prior = prior[i]
+  return list
 }
 
 /**
- * The throws a thrower considers below the root, best first by a quick value:
- * finishing now, then points that leave a finish, no going over 50, and fewer
- * misses when two are already down.
+ * What tells the branches after a throw apart: its points, and how free each
+ * team's finishing pin stands (0 stuck, 1 half, 2 free; 3 = no finish yet).
  */
-function deepActions(s, t, skill) {
-  const need = TARGET - s.scores[t]
-  const type = greedyType(skill)
-  const list = []
-  for (let n = 1; n <= 12; n++) {
-    const ch = singleChances(s, n, type, skill)
-    const p = ch.clean
-    let v
-    if (n === need) v = p
-    else if (n > need) v = -0.5 * p
-    else v = 0.12 * p * (n / 12) + (need - n <= 12 ? 0.08 * p : 0)
-    if (s.misses[t] >= 2) v -= 0.3 * ch.zero
-    list.push({ action: { kind: 'single', pins: [n], type }, v })
-  }
-  // k本狙い when exactly k pins would finish: the two tightest groups of k
-  if (need >= 2 && need <= 6 && !isFly(type)) {
-    const field = []
-    for (let n = 1; n <= 12; n++) field.push({ n, x: s.xs[n], y: s.ys[n] })
-    const groups = pinGroups(field, need).filter((g) => g.length === need)
-    const scored = []
-    for (const pins of groups) {
-      const ch = multiChances(s, pins, type, skill)
-      if (ch) scored.push({ pins, p: ch.clean })
+function signature(s, gain, skillOf) {
+  let sig = gain
+  for (let i = 0; i < s.out.length; i++) {
+    let b = 3
+    if (!s.out[i] && TARGET - s.scores[i] <= 12) {
+      const f = finishOf(s, s.scores[i], skillOf(i))
+      b = f < 0.3 ? 0 : f < 0.65 ? 1 : 2
     }
-    scored.sort((a, b) => b.p - a.p)
-    for (const { pins, p } of scored.slice(0, 2)) list.push({ action: { kind: 'multi', pins, type }, v: p })
+    sig = sig * 4 + b
   }
-  list.sort((a, b) => b.v - a.v)
-  const top = list.slice(0, DEEP_K)
-  return { actions: top.map((x) => x.action), prior: softmax(top.map((x) => x.v), PRIOR_TEMP) }
+  return sig
 }
 
 /**
@@ -218,7 +220,7 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       } else if (activeCount(s) <= 1) v = s.out[cur] ? 0 : 1
       else {
         const next = nextTeam(s, cur)
-        v = shares(s, next, (team) => skillOf(team, thrown[team]))[cur]
+        v = evaluate(s, next, (team) => skillOf(team, thrown[team]))[cur]
         if (hasOpp && !s.out[opp]) oppFinish += finishChance(s, opp, skillOf(opp, thrown[opp]))
       }
       value += v
@@ -251,31 +253,36 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
   }
   if (!actions.length) return { ...empty, excluded: offered.length - enough.length, hidden }
 
-  const root = newNode(cur, T)
-  root.actions = actions
+  const root = { N: 0, W: new Float64Array(T), children: [] }
   root.prior = softmax(
     first.map((f) => f.value),
     ROOT_TEMP
   )
+  const triesOf = (a) => root.children[a]?.N ?? 0
+
+  // ----- the targets the screen shows get enough tries -----
+  const focusMin = Math.round(iterations * FOCUS_SHARE)
+  let focus = []
+  function refocus() {
+    const index = new Map(actions.map((a, i) => [a, i]))
+    focus = distinctTargets(results(), FOCUS).map((r) => index.get(r.action))
+  }
 
   // ----- one iteration -----
-  function select(node, t) {
-    if (node === root) {
-      // forced play-outs: a candidate under its share is tried first
-      for (let a = 0; a < node.actions.length; a++) {
-        const n = node.children[a]?.N ?? 0
-        if (n < Math.sqrt(FORCED_K * node.prior[a] * node.N)) return a
-      }
-    }
-    const sqrtN = Math.sqrt(node.N + 1)
-    const parentQ = node.N ? node.W[t] / node.N : 0.5
+  function selectRoot() {
+    // forced play-outs: a candidate under its share is tried first
+    for (let a = 0; a < actions.length; a++) if (triesOf(a) < Math.sqrt(FORCED_K * root.prior[a] * root.N)) return a
+    let low = -1
+    for (const a of focus) if (triesOf(a) < focusMin && (low < 0 || triesOf(a) < triesOf(low))) low = a
+    if (low >= 0) return low
+    const sqrtN = Math.sqrt(root.N + 1)
+    const parentQ = root.N ? root.W[cur] / root.N : 0.5
     let best = 0
     let bestScore = -Infinity
-    for (let a = 0; a < node.actions.length; a++) {
-      const ch = node.children[a]
-      const n = ch ? ch.N : 0
-      const q = n ? ch.W[t] / n : parentQ - FPU
-      const score = q + (C_PUCT * node.prior[a] * sqrtN) / (1 + n)
+    for (let a = 0; a < actions.length; a++) {
+      const n = triesOf(a)
+      const q = n ? root.children[a].W[cur] / n : parentQ - FPU
+      const score = q + (C_PUCT * root.prior[a] * sqrtN) / (1 + n)
       if (score > bestScore) {
         bestScore = score
         best = a
@@ -284,10 +291,28 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
     return best
   }
 
+  function select(node, list) {
+    const sqrtN = Math.sqrt(node.N + 1)
+    let best = list[0]
+    let bestScore = -Infinity
+    for (const c of list) {
+      const ch = node.children.get(keyOf(c.action))
+      const n = ch ? ch.N : 0
+      const q = c.v + (n ? ch.diff / (n + LOOK_WEIGHT) : 0)
+      const score = q + (C_DEEP * c.prior * sqrtN) / (1 + n)
+      if (score > bestScore) {
+        bestScore = score
+        best = c
+      }
+    }
+    return best
+  }
+
   function playout(s, t, thrown, rng) {
+    const next = (team) => skillOf(team, thrown[team])
     for (let k = 0; k < PLAYOUT_CAP; k++) {
-      const sk = skillOf(t, thrown[t])
-      const res = throwOnce(s, t, rolloutAction(s, t, sk, rng), sk, rng)
+      const sk = next(t)
+      const res = throwOnce(s, t, quickThrow(s, t, sk, next, nextTeam(s, t)), sk, rng)
       thrown[t] += 1
       if (res.won) return t
       if (activeCount(s) <= 1) return lastStanding(s)
@@ -301,29 +326,21 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
     const rng = mulberry32(seedFor(seed0, i, 0x7a3c))
     const s = cloneState(base)
     const thrown = new Array(T).fill(0)
-    const path = []
-    let node = root
+    const next = (team) => skillOf(team, thrown[team])
+    const path = [] // nodes and chance nodes on the way
+    const looks = [] // [chance node, team, quick look] of the throws below the root
     let t = cur
     let winner = null
-    let rootChance = null // the root candidate tried, and what its throw did
-    let rootClass = null
+
+    // the first throw
+    const a = selectRoot()
+    const rootChance = (root.children[a] ??= newChance(T))
+    path.push(root, rootChance)
+    let chance = rootChance
+    let res = throwOnce(s, t, actions[a], mySkill, rng)
+    const rootClass = firstClass(actions[a], res.fallen)
     for (;;) {
-      if (!node.actions) {
-        const d = deepActions(s, t, skillOf(t, thrown[t]))
-        node.actions = d.actions
-        node.prior = d.prior
-      }
-      const a = select(node, t)
-      let chance = node.children[a]
-      if (!chance) chance = node.children[a] = { N: 0, W: new Float64Array(T), kids: new Map() }
-      const sk = skillOf(t, thrown[t])
-      const res = throwOnce(s, t, node.actions[a], sk, rng)
       thrown[t] += 1
-      if (node === root) {
-        rootChance = chance
-        rootClass = firstClass(node.actions[a], res.fallen)
-      }
-      path.push(node, chance)
       if (res.won) {
         winner = t
         break
@@ -333,31 +350,41 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
         break
       }
       t = nextTeam(s, t)
-      let child = chance.kids.get(res.gain)
-      if (!child) {
-        child = newNode(t, T)
-        chance.kids.set(res.gain, child)
-        path.push(child)
+      const sig = signature(s, res.gain, next)
+      const node = chance.kids.get(sig)
+      if (!node) {
+        const fresh = newNode(T)
+        chance.kids.set(sig, fresh)
+        path.push(fresh)
         winner = playout(s, t, thrown, rng)
         break
       }
-      node = child
+      const sk = next(t)
+      const c = select(node, choices(s, t, sk, next))
+      const key = keyOf(c.action)
+      chance = node.children.get(key)
+      if (!chance) node.children.set(key, (chance = newChance(T)))
+      path.push(node, chance)
+      looks.push([chance, t, c.v])
+      res = throwOnce(s, t, c.action.kind === 'pack' ? packGroup(s, c.action) : c.action, sk, rng)
     }
     let reward
     if (winner >= 0) {
       reward = new Float64Array(T)
       reward[winner] = 1
-    } else reward = shares(s, -1 - winner, (team) => skillOf(team, thrown[team]))
+    } else reward = evaluate(s, -1 - winner, next)
     for (const n of path) {
       n.N += 1
       for (let k = 0; k < T; k++) n.W[k] += reward[k]
     }
-    if (rootChance) (rootChance.by ??= emptyBy())[rootClass] += reward[cur]
+    for (const [ch, team, v] of looks) ch.diff += reward[team] - v
+    ;(rootChance.by ??= emptyBy())[rootClass] += reward[cur]
   }
 
   // ----- stopping early: is the best throw clearly ahead? -----
   let clear = false
   function checkClear() {
+    if (!focus.length || focus.some((a) => triesOf(a) < focusMin)) return false
     let best = -1
     let bq = -1
     const shown = (a) => actions[a].kind === 'multi' || !root.children[a]?.by || !spreadsForWins(root.children[a].by, first[a].outcome)
@@ -445,7 +472,8 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       const end = Math.min(iterations, done + n)
       while (done < end && !clear) {
         iterate(done++)
-        if (done >= MIN_ITERATIONS && done % CHECK_EVERY === 0) clear = checkClear()
+        if (done >= FOCUS_FROM && done % FOCUS_EVERY === 0) refocus()
+        if (done >= FOCUS_FROM && done % CHECK_EVERY === 0) clear = checkClear()
       }
     },
     results,

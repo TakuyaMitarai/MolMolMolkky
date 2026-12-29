@@ -24,7 +24,8 @@
 
 import { clampToCourt, canLowFly, PIN_SPACING } from './field.js'
 import { GASHA, LOW_FLY, HIGH_FLY, isFly } from './throwTypes.js'
-import { FALL_REACH, stickGeometry, stickOf } from './physics.js'
+import { greedyType } from './lookahead.js'
+import { FALL_REACH, NEAR_TARGET, stickGeometry, stickOf } from './physics.js'
 import {
   predict,
   predict3,
@@ -39,6 +40,7 @@ import {
   groupOutcomes,
   mixStart,
   GATE,
+  MISS_GATE,
 } from './learning.js'
 
 export const TARGET = 50
@@ -47,6 +49,7 @@ const MIN_TOTAL_FOR_SHARE = 300 // throws recorded before rare types are dropped
 const MIN_TYPE_SHARE = 0.01 // a type under 1 % of all throws is not suggested
 const MAX_GROUP = 6 // k本狙い: the most pins aimed at once
 const GROUPS_PER_K = 2 // k本狙い: the best groups kept per k and type before the look-ahead
+const PACK_DRAWS = 60 // physics draws of a k本狙い inside the search (200 for a candidate)
 const REDRAWS = 40 // draws of the physics to match an outcome before falling back
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
@@ -78,13 +81,55 @@ function gauss(rng) {
 const MAX_REACH = 0.97 // nobody reaches the pin every time
 
 /** P(the stick reaches pin n), stand-in: the player's reach of an isolated pin at its distance (skill.js). */
-function reachStart(s, n, type, skill) {
+export function reachStart(s, n, type, skill) {
   return Math.min(MAX_REACH, skill.reach(type, Math.hypot(s.xs[n], s.ys[n])))
+}
+
+const newCache = () => ({ field: null, ctx: new Array(13), geo: new Map(), ch: new Map(), groups: new Map(), mch: new Map(), packs: null })
+
+/**
+ * After the pins in `moved` went from (ox, oy) to where they are now: a fresh
+ * cache that keeps what is known about every target far from all of them (only
+ * pins within CONTEXT_REACH of a target count). A 低弾道飛ばし looks at the whole
+ * lane, so it is worked out again.
+ */
+const MAX_THROWERS = 24 // skill models worth carrying over
+const CONTEXT_REACH = Math.max(NEAR_TARGET, MISS_GATE, GATE + PIN_SPACING) + 1e-6
+function refreshCache(s, moved, ox, oy) {
+  const old = s.cache
+  s.cache = null
+  if (!old || !old.ch.size || old.ch.size > MAX_THROWERS) return
+  const { xs, ys } = s
+  let keep = 0
+  for (let n = 1; n <= 12; n++) {
+    let near = false
+    for (const j of moved) {
+      const inBox = (x, y) => Math.abs(x - xs[n]) <= CONTEXT_REACH && Math.abs(y - ys[n]) <= CONTEXT_REACH
+      if (j === n || inBox(ox[j], oy[j]) || inBox(xs[j], ys[j])) {
+        near = true
+        break
+      }
+    }
+    if (!near) keep |= 1 << n
+  }
+  if (!keep) return
+  const c = (s.cache = newCache())
+  for (let n = 1; n <= 12; n++) if (keep & (1 << n)) c.ctx[n] = old.ctx[n]
+  for (const [skill, byType] of old.ch) {
+    const types = new Map()
+    for (const [type, row] of byType) {
+      if (type === LOW_FLY) continue
+      const r = new Array(13)
+      for (let n = 1; n <= 12; n++) if (keep & (1 << n)) r[n] = row[n]
+      types.set(type, r)
+    }
+    c.ch.set(skill, types)
+  }
 }
 
 // the field as [{ n, x, y }] and each target's surroundings, cached until pins move
 function fieldOf(s) {
-  if (!s.cache) s.cache = { field: null, ctx: new Array(13), geo: new Map(), ch: new Map(), groups: new Map(), mch: new Map() }
+  if (!s.cache) s.cache = newCache()
   if (!s.cache.field) {
     const f = []
     for (let n = 1; n <= 12; n++) f.push({ n, x: s.xs[n], y: s.ys[n] })
@@ -131,13 +176,13 @@ export function singleChances(s, n, type, skill) {
  * A k本狙い at a group of pins by this thrower:
  * { clean, zero, other, reach, g } — clean = P(exactly k pins fall).
  */
-export function multiChances(s, pins, type, skill) {
+export function multiChances(s, pins, type, skill, draws = undefined) {
   const c = fieldOf(s)
   const key = pins.join(',')
   let grp = c.groups.get(key)
   if (!grp) {
     const g = groupContext(c.field, pins)
-    grp = { g, out: g ? groupOutcomes(c.field, g) : null }
+    grp = { g, out: g ? groupOutcomes(c.field, g, draws) : null }
     c.groups.set(key, grp)
   }
   if (!grp.g) return null
@@ -150,11 +195,6 @@ export function multiChances(s, pins, type, skill) {
   const ch = { clean, zero, other, reach, g: grp.g }
   byType.set(tk, ch)
   return ch
-}
-
-/** P(only pin n falls) for a 一品狙い — what the horizon estimate uses. */
-function cleanChance(s, n, type, skill) {
-  return singleChances(s, n, type, skill).clean
 }
 
 // Let the fall spread from the pins in `queue`: each fallen pin tips toward the
@@ -358,8 +398,12 @@ export function throwOnce(s, t, action, skill, rng) {
   const fallen = []
   const src = new Int8Array(13) // which pin knocked each fallen pin (0 = the stick)
   let n = action.pins[0]
-  const mch = action.kind === 'multi' ? multiChances(s, action.pins, action.type, skill) : null
-  if (mch) {
+  const mch = action.kind === 'multi' ? multiChances(s, action.pins, action.type, skill, action.draws) : null
+  if (action.kind === 'pack') {
+    // play-outs only: at the front of a pack, whatever the physics brings down
+    const ch = { g: { front: n }, reach: reachStart(s, n, action.type, skill) }
+    fallen.push(...groupFall(s, ch, action.type, skill, rng, src))
+  } else if (mch) {
     n = mch.g.front
     const u = rng()
     if (u < mch.clean) fallen.push(...multiFall(s, mch, 'success', action.type, skill, rng, src))
@@ -374,8 +418,10 @@ export function throwOnce(s, t, action, skill, rng) {
 
   // the fallen pins fly and are stood up where they land
   if (fallen.length) {
-    s.cache = null
+    const ox = xs.slice()
+    const oy = ys.slice()
     placeFallen(s, fallen, src, ux, uy, action.type, skill, rng)
+    refreshCache(s, fallen, ox, oy)
   }
 
   const gain = fallen.length === 1 ? fallen[0] : fallen.length
@@ -396,96 +442,11 @@ export function throwOnce(s, t, action, skill, rng) {
   return { gain, fallen, won }
 }
 
-// The type a simulated thrower uses. A low 飛ばし needs a clear lane, which is
-// too costly to check on every simulated throw, so its fans fall back to their
-// next most used type.
-export function greedyType(skill) {
-  if (skill.preferredType !== LOW_FLY) return skill.preferredType
-  return (skill.usedTypes ?? []).find((t) => t !== LOW_FLY && t !== GASHA) ?? '横投げ'
-}
-
-// the simple rule's value of aiming at pin n (how likely it is reached — the
-// throw itself then uses the full models)
-function greedyValue(s, t, n, type, skill) {
-  const need = TARGET - s.scores[t]
-  const p = reachStart(s, n, type, skill)
-  let v
-  if (n === need) v = 60 * p
-  else if (n > need) v = -4 * p
-  else {
-    v = p * n
-    if (need - n <= 12) v += 2.5 * p
-  }
-  if (s.misses[t] >= 2) v -= (1 - p) * 20
-  return v
-}
-
-/** The simple rule: the pin with the best value. */
-export function greedyAction(s, t, skill) {
-  const type = greedyType(skill)
-  let best = 1
-  let bestV = -Infinity
-  for (let n = 1; n <= 12; n++) {
-    const v = greedyValue(s, t, n, type, skill)
-    if (v > bestV) {
-      bestV = v
-      best = n
-    }
-  }
-  return { kind: 'single', pins: [best], type }
-}
-
-/**
- * How the throwers play in a play-out: the simple rule, but people do not
- * always pick the best pin — the best one 80 % of the time, otherwise the
- * second or third best.
- */
-export function rolloutAction(s, t, skill, rng) {
-  const type = greedyType(skill)
-  let b0 = 1
-  let b1 = 1
-  let b2 = 1
-  let v0 = -Infinity
-  let v1 = -Infinity
-  let v2 = -Infinity
-  for (let n = 1; n <= 12; n++) {
-    const v = greedyValue(s, t, n, type, skill)
-    if (v > v0) {
-      ;[b2, v2, b1, v1, b0, v0] = [b1, v1, b0, v0, n, v]
-    } else if (v > v1) {
-      ;[b2, v2, b1, v1] = [b1, v1, n, v]
-    } else if (v > v2) {
-      b2 = n
-      v2 = v
-    }
-  }
-  const u = rng()
-  const pin = u < 0.8 || v1 < 0 ? b0 : u < 0.93 || v2 < 0 ? b1 : b2
-  return { kind: 'single', pins: [pin], type }
-}
-
+/** The chance this thrower finishes now, with the pin of the missing points alone. */
 export function finishChance(s, t, skill) {
   const need = TARGET - s.scores[t]
   if (need < 1 || need > 12) return 0
-  return cleanChance(s, need, greedyType(skill), skill)
-}
-
-/**
- * A game that is not over yet, shared out: each team's chance from its score,
- * a ready finish and its misses. [share per team], summing to 1.
- */
-export function shares(s, next, skillOf) {
-  const out = new Float64Array(s.out.length)
-  let total = 0
-  for (let i = 0; i < s.out.length; i++) {
-    if (s.out[i]) continue
-    const pf = finishChance(s, i, skillOf(i))
-    const v = Math.max(0.02, 0.08 + 0.5 * (s.scores[i] / TARGET) ** 2 + 0.9 * pf * (i === next ? 1 : 0.8) - 0.12 * s.misses[i])
-    out[i] = v
-    total += v
-  }
-  if (total) for (let i = 0; i < out.length; i++) out[i] /= total
-  return out
+  return singleChances(s, need, greedyType(skill), skill).clean
 }
 
 export function seedOf(game, field) {
@@ -546,6 +507,30 @@ export function pinGroups(field, maxK = MAX_GROUP) {
     }
   }
   return [...out.values()]
+}
+
+/**
+ * A k本狙い for "exactly k pins from this pack" (lib/lookahead.js): the front pin
+ * and the pins closest to the group so far, up to k.
+ */
+export function packGroup(s, action) {
+  const G = [action.pins[0]]
+  while (G.length < action.k) {
+    let best = 0
+    let bestD = Infinity
+    for (let n = 1; n <= 12; n++) {
+      if (G.includes(n)) continue
+      for (const g of G) {
+        const d = Math.hypot(s.xs[n] - s.xs[g], s.ys[n] - s.ys[g])
+        if (d < bestD) {
+          bestD = d
+          best = n
+        }
+      }
+    }
+    G.push(best)
+  }
+  return { kind: 'multi', pins: G.sort((a, b) => a - b), type: action.type, draws: PACK_DRAWS }
 }
 
 /**

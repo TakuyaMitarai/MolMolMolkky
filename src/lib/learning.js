@@ -392,31 +392,6 @@ function rngOf(seed) {
 }
 
 /**
- * Pins fall from `queue` onward: each fallen pin tips toward the throw and
- * knocks a standing pin near it with probability `chance(rel)`.
- * xs / ys indexed by pin number; `down` = Set of fallen pins (grows).
- */
-export function chainFall(xs, ys, down, queue, chance, rng) {
-  const FAR = GATE + PIN_SPACING
-  while (queue.length) {
-    const i = queue.shift()
-    const [ux, uy] = direction(xs[i], ys[i])
-    for (let j = 1; j <= 12; j++) {
-      if (down.has(j) || xs[j] === undefined) continue
-      const dx = xs[j] - xs[i]
-      const dy = ys[j] - ys[i]
-      if (dx > FAR || dx < -FAR || dy > FAR || dy < -FAR) continue
-      const rel = relation(dx, dy, ux, uy)
-      if (rel.gap > GATE) continue
-      if (rng() < chance(rel)) {
-        down.add(j)
-        queue.push(j)
-      }
-    }
-  }
-}
-
-/**
  * Stand-in for a k本狙い, by simulation with the physics values: when the stick
  * reaches the front pin it falls and the fall spreads (spreadPrior); when it
  * misses, a pin near the front pin may be hit (near miss) and spread from there.
@@ -425,29 +400,52 @@ export function chainFall(xs, ys, down, queue, chance, rng) {
  * r·hit + (1 − r)·miss (mixStart). Deterministic for a field and group.
  */
 export function groupOutcomes(field, g, draws = STANDIN_DRAWS) {
-  const xs = []
-  const ys = []
   let seed = 0x811c9dc5
-  for (const p of field) {
-    xs[p.n] = p.x
-    ys[p.n] = p.y
-    seed = Math.imul(seed ^ Math.round(p.x * 100 + p.y * 1000 + p.n), 16777619)
-  }
+  for (const p of field) seed = Math.imul(seed ^ Math.round(p.x * 100 + p.y * 1000 + p.n), 16777619)
   for (const n of g.pins) seed = Math.imul(seed ^ n, 16777619)
   const rng = rngOf(seed)
   const ctx = targetContext(field, g.front)
   const hit = [0, 0, 0]
   const miss = [0, 0, 0]
-  const prior = (rel) => rel.prior
+  // the chance pin i knocks pin j over, worked out once (−1 = out of reach)
+  const q = new Float64Array(13 * 13).fill(-1)
+  for (const a of field) {
+    const [ux, uy] = direction(a.x, a.y)
+    for (const b of field) {
+      if (a === b) continue
+      const rel = relation(b.x - a.x, b.y - a.y, ux, uy)
+      if (rel.gap <= GATE) q[a.n * 13 + b.n] = rel.prior
+    }
+  }
+  // the fall spreads from the pins in `down` (a bit per pin); how many are down in the end
+  const queue = new Int8Array(13)
+  const spread = (down, len) => {
+    for (let h = 0; h < len; h++) {
+      const i = queue[h] * 13
+      for (let j = 1; j <= 12; j++) {
+        if (down & (1 << j) || q[i + j] < 0) continue
+        if (rng() < q[i + j]) {
+          down |= 1 << j
+          queue[len++] = j
+        }
+      }
+    }
+    return len
+  }
+  const near = ctx.around.map((item) => [item.n, failPinStart(item, ctx, false)])
   const cls = (count) => (count === g.k ? SUCCESS : count === 0 ? ZERO : OTHER)
   for (let i = 0; i < draws; i++) {
-    const down = new Set([g.front])
-    chainFall(xs, ys, down, [g.front], prior, rng)
-    hit[cls(down.size)] += 1
-    const md = new Set()
-    for (const item of ctx.around) if (rng() < failPinStart(item, ctx, false)) md.add(item.n)
-    chainFall(xs, ys, md, [...md], prior, rng)
-    miss[cls(md.size)] += 1
+    queue[0] = g.front
+    hit[cls(spread(1 << g.front, 1))] += 1
+    let down = 0
+    let len = 0
+    for (const [n, p] of near) {
+      if (rng() < p) {
+        down |= 1 << n
+        queue[len++] = n
+      }
+    }
+    miss[cls(spread(down, len))] += 1
   }
   return { hit: hit.map((v) => v / draws), miss: miss.map((v) => v / draws) }
 }

@@ -3,6 +3,7 @@ import { initialField, pinOf } from '../field.js'
 import { buildSkill, defaultReach, skillsForGame, targetFell } from '../skill.js'
 import { throwOnce, mulberry32, candidateActions, candidateTypes, distinctTargets, makeState, singleChances, actionLabel } from '../strategy.js'
 import { recommend, createSearch } from '../mcts.js'
+import { quickThrow, quickActions } from '../lookahead.js'
 import { buildFlights } from '../flight.js'
 import { LOW_FLY, HIGH_FLY } from '../throwTypes.js'
 import { createTeam, createPlayer, createGameRecord, createThrowRecord, createUser } from '../models.js'
@@ -255,7 +256,6 @@ describe('recommend', () => {
 
   it('searches a tree to the end of the game, the same way every time, and stops once the best is clear', () => {
     const g = duel(49, 49) // only 1 wins now; anything else goes back to 25 and the other side needs 1 too
-    const skillOf = () => buildSkill([])
     const a = createSearch({ game: g, field: spread(), skillOf, iterations: 6000, minData: 0 })
     while (!a.done) a.step(500)
     const b = createSearch({ game: g, field: spread(), skillOf, iterations: 6000, minData: 0 })
@@ -267,6 +267,46 @@ describe('recommend', () => {
     const top = a.results()[0]
     expect(top.action.pins).toEqual([1])
     expect(top.visits).toBeGreaterThan(a.iterations / 4)
+  })
+
+  // the board and scores of a real report: 32–32, a pack of ten, 9 and 12 apart.
+  // 12 leaves 6 points, but 6 stands in the pack, touching 4 and 7: the opponent
+  // takes 9 and then 9 again long before that finishes.
+  it('knows that a finishing pin stuck in the pack is not a finish', () => {
+    const P = { 1: [-0.0292, 4], 2: [0.0302, 4], 3: [-0.0585, 4.0504], 4: [0.0595, 4.0504], 5: [-0.0877, 4.1018], 6: [0.0887, 4.1018],
+      7: [0.0595, 4.1532], 8: [0.1331, 4.5212], 9: [-0.5454, 4.5927], 10: [0, 4.0504], 11: [-0.0292, 4.1018], 12: [0.3347, 4.2298] }
+    const field = Object.entries(P).map(([n, [x, y]]) => ({ n: +n, x, y }))
+    const g = duel(32, 32)
+    const res = recommend({ game: g, field, skillOf, iterations: 3000, minData: 0 })
+    const win = (n) => res.find((r) => r.action.kind === 'single' && r.action.pins[0] === n && r.action.type === '横投げ').winProb
+    expect(win(9)).toBeGreaterThan(0.6)
+    expect(win(12)).toBeLessThan(0.4)
+    // the quick look already prefers 9 (and then 9 again)
+    const s = makeState(g, field)
+    expect(quickThrow(s, 0, sk, skillOf, 1).pins).toEqual([9])
+    // needing 6 with 6 stuck, "exactly 6 pins from the pack" is a choice too
+    s.scores[0] = 44
+    expect(quickActions(s, 0, sk, skillOf, 1).some((a) => a.action.kind === 'pack' && a.action.k === 6)).toBe(true)
+  })
+
+  it('gives the three targets on the screen enough tries', () => {
+    const search = createSearch({ game: duel(30, 30), field: spread(), skillOf, iterations: 3000, minData: 0 })
+    while (!search.done) search.step(500)
+    for (const r of distinctTargets(search.results(), 3)) expect(r.visits).toBeGreaterThanOrEqual(300)
+  })
+
+  it('keeps what it knows about far pins when others move, with the same numbers', () => {
+    const s = makeState(duel(20, 20), initialField())
+    for (let n = 1; n <= 12; n++) singleChances(s, n, '横投げ', sk)
+    const rng = mulberry32(5)
+    for (let k = 0; k < 6; k++) {
+      throwOnce(s, 0, { kind: 'single', pins: [1 + ((k * 5) % 12)], type: '横投げ' }, sk, rng)
+      s.out[0] = false
+      const field = []
+      for (let n = 1; n <= 12; n++) field.push({ n, x: s.xs[n], y: s.ys[n] })
+      const fresh = makeState(duel(20, 20), field)
+      for (let n = 1; n <= 12; n++) expect(singleChances(s, n, '横投げ', sk).clean).toBe(singleChances(fresh, n, '横投げ', sk).clean)
+    }
   })
 
   it('leaves out every throw whose model has fewer than 50 records', () => {

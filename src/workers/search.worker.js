@@ -13,6 +13,7 @@ import { parseModelsCsv } from '../lib/learning.js'
 
 const CHUNK = 250 // iterations between looks at the message queue
 const PROGRESS_EVERY = 1000
+const TIME_LIMIT = 5000 // ms: a slow phone stops here with what it has (others finish every iteration, always with the same answer)
 
 let data = { key: null, users: [], set: null }
 let job = 0
@@ -46,10 +47,12 @@ self.onmessage = async (e) => {
     usage: sk.average.usage,
     iterations: m.iterations,
   })
+  const started = performance.now()
   let posted = -1
   for (;;) {
     if (!search.done) search.step(CHUNK)
-    if (search.done || search.iterations - posted >= PROGRESS_EVERY) {
+    const over = search.done || performance.now() - started >= TIME_LIMIT
+    if (over || search.iterations - posted >= PROGRESS_EVERY) {
       posted = search.iterations
       self.postMessage({
         type: 'progress',
@@ -57,13 +60,13 @@ self.onmessage = async (e) => {
         results: search.results(),
         iterations: search.iterations,
         total: search.total,
-        done: search.done,
+        done: over,
         clear: search.clear ?? false,
         excluded: search.excluded ?? 0, // throws left out for too little data
         hidden: search.hidden ?? 0, // 1本狙い left out: they win mostly by knocking several pins
       })
     }
-    if (search.done) return
+    if (over) return
     await new Promise((r) => setTimeout(r, 0)) // let a newer request in
     if (mine !== job) return
   }

@@ -81,7 +81,7 @@ export function spreadPrior(dx, dy, ux, uy) {
 // σ comes from the thrower's reach r (how often they knock an isolated pin):
 // r = P(|e| < half-width + pin radius) when aiming at its centre. The thrower
 // aims at the middle of the widest gap where only the target is touched.
-const NEAR_TARGET = 0.6 // m between centres
+export const NEAR_TARGET = 0.6 // m between centres
 const NARROW_HALF = 0.03 // m: 縦投げ, the stick end first
 const FRONT_REACH = 0.2 // m in front of the target: nearer pins are met, farther ones flown over
 const TARGET_AFTER_FRONT = 0.5 // a pin in front is hit first: the target falls too this often
@@ -132,33 +132,56 @@ export function stickGeometry(field, n, type) {
       pins.push({ n: p.n, l, a, front: true })
     } else pins.push({ n: p.n, l, a, front: false })
   }
-  const cuts = [-H, H]
-  for (const p of pins) cuts.push(p.l - H, p.l + H)
-  cuts.sort((x, y) => x - y)
-  const classify = (e) => {
-    const T = Math.abs(e) < H
-    const F = pins.filter((p) => p.front && Math.abs(p.l - e) < H)
-    if (F.length) {
-      const targetP = T ? (F.some((p) => p.a < -PIN_RADIUS) ? TARGET_AFTER_FRONT : TARGET_WITH_LEVEL) : 0
-      return { kind: 'other', touched: F.map((p) => p.n), targetP }
-    }
-    if (T) return { kind: 'clean', touched: [], targetP: 1 }
-    let first = null
-    for (const p of pins) if (!p.front && Math.abs(p.l - e) < H && (!first || p.a < first.a)) first = p
-    if (first) return { kind: 'other', touched: [first.n], targetP: 0 }
-    return { kind: 'zero', touched: [], targetP: 0 }
+  const m = pins.length
+  const cuts = new Float64Array(2 * m + 2)
+  cuts[0] = -H
+  cuts[1] = H
+  for (let i = 0; i < m; i++) {
+    cuts[2 * i + 2] = pins[i].l - H
+    cuts[2 * i + 3] = pins[i].l + H
   }
+  cuts.sort()
   const segs = []
-  const edges = [-Infinity, ...cuts, Infinity]
-  for (let i = 0; i + 1 < edges.length; i++) {
-    const lo = edges[i]
-    const hi = edges[i + 1]
+  let prev = null
+  let prevMask = 0
+  for (let i = 0; i <= cuts.length; i++) {
+    const lo = i ? cuts[i - 1] : -Infinity
+    const hi = i < cuts.length ? cuts[i] : Infinity
     if (hi - lo < 1e-9) continue
-    const mid = lo === -Infinity ? hi - 1 : hi === Infinity ? lo + 1 : (lo + hi) / 2
-    const c = classify(mid)
-    const prev = segs[segs.length - 1]
-    if (prev && prev.kind === c.kind && prev.targetP === c.targetP && prev.touched.join() === c.touched.join()) prev.hi = hi
-    else segs.push({ lo, hi, ...c })
+    const e = lo === -Infinity ? hi - 1 : hi === Infinity ? lo + 1 : (lo + hi) / 2
+    // what the stick touches at this offset
+    const T = Math.abs(e) < H
+    let mask = 0 // the pins in front (or level) that it touches
+    let ahead = false
+    let first = null // the first pin behind
+    for (let k = 0; k < m; k++) {
+      const p = pins[k]
+      if (Math.abs(p.l - e) >= H) continue
+      if (p.front) {
+        mask |= 1 << p.n
+        if (p.a < -PIN_RADIUS) ahead = true
+      } else if (!first || p.a < first.a) first = p
+    }
+    let kind = 'zero'
+    let targetP = 0
+    if (mask) {
+      kind = 'other'
+      targetP = T ? (ahead ? TARGET_AFTER_FRONT : TARGET_WITH_LEVEL) : 0
+    } else if (T) {
+      kind = 'clean'
+      targetP = 1
+    } else if (first) {
+      kind = 'other'
+      mask = 1 << first.n
+    }
+    if (prev && prev.kind === kind && prev.targetP === targetP && prevMask === mask) {
+      prev.hi = hi
+      continue
+    }
+    const touched = []
+    if (mask) for (let k = 0; k < m; k++) if (mask & (1 << pins[k].n)) touched.push(pins[k].n)
+    segs.push((prev = { lo, hi, kind, touched, targetP }))
+    prevMask = mask
   }
   return { H, segs }
 }
@@ -174,13 +197,12 @@ export function stickGeometry(field, n, type) {
 export function stickOutcomes(geo, reach, collateral = 0) {
   const r = Math.min(0.999, Math.max(0.001, reach))
   const sigma = geo.H / probit((1 + r) / 2)
-  const mass = (seg, c) => normCdf((seg.hi - c) / sigma) - normCdf((seg.lo - c) / sigma)
   let aim = 0
   let best = -1
   for (const seg of geo.segs) {
     if (seg.kind !== 'clean') continue
     const mid = (seg.lo + seg.hi) / 2
-    const m = mass(seg, mid)
+    const m = normCdf((seg.hi - mid) / sigma) - normCdf((seg.lo - mid) / sigma)
     if (m > best) {
       best = m
       aim = mid
@@ -193,8 +215,11 @@ export function stickOutcomes(geo, reach, collateral = 0) {
   let notW = 0
   const fellN = new Map()
   const notN = new Map()
+  let below = 0 // the CDF at the end of the segment before (they join up)
   for (const seg of geo.segs) {
-    const p = mass(seg, aim)
+    const upTo = normCdf((seg.hi - aim) / sigma)
+    const p = upTo - below
+    below = upTo
     if (p <= 0) continue
     if (seg.kind === 'clean') clean += p
     else if (seg.kind === 'zero') zero += p
