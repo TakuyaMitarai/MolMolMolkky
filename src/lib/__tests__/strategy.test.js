@@ -176,7 +176,7 @@ describe('recommend', () => {
 
   it('puts the finishing pin first when one throw can win', () => {
     const g = duel(41, 45)
-    const res = recommend({ game: g, field: spread(), skillOf, iterations: 300, minData: 0 })
+    const res = recommend({ game: g, field: spread(), skillOf, iterations: 300 })
     expect(res[0].action.pins).toEqual([9])
     expect(res[0].reason.kind).toBe('上がり')
     const searched = res.filter((r) => r.searched)
@@ -188,7 +188,7 @@ describe('recommend', () => {
     // we need 30 (no finish), opponent needs 7: pin 7 alone near us
     const field = spread()
     const g = duel(20, 43)
-    const res = recommend({ game: g, field, skillOf, iterations: 300, minData: 0 })
+    const res = recommend({ game: g, field, skillOf, iterations: 300 })
     const seven = (type) => res.find((r) => r.action.kind === 'single' && r.action.pins[0] === 7 && r.action.type === type)
     expect(seven('横投げ').oppAfter).toBeLessThan(seven('横投げ').oppBefore)
     // knocking it far away (低弾道飛ばし) cuts the opponent's chance more
@@ -229,8 +229,8 @@ describe('recommend', () => {
 
   it('is stable for the same state and offers 複数ピン throws where pins stand close', () => {
     const g = duel(0, 0)
-    const a = recommend({ game: g, field: initialField(), skillOf, iterations: 100, minData: 0 })
-    const b = recommend({ game: g, field: initialField(), skillOf, iterations: 100, minData: 0 })
+    const a = recommend({ game: g, field: initialField(), skillOf, iterations: 100 })
+    const b = recommend({ game: g, field: initialField(), skillOf, iterations: 100 })
     expect(a.map((r) => r.winProb)).toEqual(b.map((r) => r.winProb))
     const multi = a.filter((r) => r.action.kind === 'multi')
     expect(multi.length).toBeGreaterThan(0)
@@ -245,7 +245,7 @@ describe('recommend', () => {
     const beside = far.map((p) => (p.n === 9 ? { n: 9, x: 0, y: 5 } : p.n === 10 ? { n: 10, x: 0.16, y: 5 } : p))
     const g = duel(48, 20) // 2 points to win: 2 pins win
     const two = (field) =>
-      recommend({ game: g, field, skillOf, iterations: 200, minData: 0 }).find((c) => c.action.kind === 'multi' && c.action.pins.join() === '9,10')
+      recommend({ game: g, field, skillOf, iterations: 200 }).find((c) => c.action.kind === 'multi' && c.action.pins.join() === '9,10')
     const a = two(behind)
     const b = two(beside)
     expect(a.pHit).toBeGreaterThan(b.pHit + 0.2)
@@ -256,9 +256,9 @@ describe('recommend', () => {
 
   it('searches a tree to the end of the game, the same way every time, and stops once the best is clear', () => {
     const g = duel(49, 49) // only 1 wins now; anything else goes back to 25 and the other side needs 1 too
-    const a = createSearch({ game: g, field: spread(), skillOf, iterations: 6000, minData: 0 })
+    const a = createSearch({ game: g, field: spread(), skillOf, iterations: 6000 })
     while (!a.done) a.step(500)
-    const b = createSearch({ game: g, field: spread(), skillOf, iterations: 6000, minData: 0 })
+    const b = createSearch({ game: g, field: spread(), skillOf, iterations: 6000 })
     while (!b.done) b.step(250) // a different step size changes nothing
     expect(a.iterations).toBe(b.iterations)
     expect(a.results().map((r) => r.winProb)).toEqual(b.results().map((r) => r.winProb))
@@ -277,7 +277,7 @@ describe('recommend', () => {
       7: [0.0595, 4.1532], 8: [0.1331, 4.5212], 9: [-0.5454, 4.5927], 10: [0, 4.0504], 11: [-0.0292, 4.1018], 12: [0.3347, 4.2298] }
     const field = Object.entries(P).map(([n, [x, y]]) => ({ n: +n, x, y }))
     const g = duel(32, 32)
-    const res = recommend({ game: g, field, skillOf, iterations: 3000, minData: 0 })
+    const res = recommend({ game: g, field, skillOf, iterations: 3000 })
     const win = (n) => res.find((r) => r.action.kind === 'single' && r.action.pins[0] === n && r.action.type === '横投げ').winProb
     expect(win(9)).toBeGreaterThan(0.6)
     expect(win(12)).toBeLessThan(0.4)
@@ -290,7 +290,7 @@ describe('recommend', () => {
   })
 
   it('gives the three targets on the screen enough tries', () => {
-    const search = createSearch({ game: duel(30, 30), field: spread(), skillOf, iterations: 3000, minData: 0 })
+    const search = createSearch({ game: duel(30, 30), field: spread(), skillOf, iterations: 3000 })
     while (!search.done) search.step(500)
     for (const r of distinctTargets(search.results(), 3)) expect(r.visits).toBeGreaterThanOrEqual(300)
   })
@@ -309,31 +309,26 @@ describe('recommend', () => {
     }
   })
 
-  it('leaves out every throw whose model has fewer than 50 records', () => {
+  it('suggests throws from the very first record on', () => {
     const g = duel(30, 20)
-    const set = { models: new Map() }
-    // the player has 60 横投げ 1本狙い in their own model, 10 縦投げ, nothing else
-    set.models.set('a|single|横投げ', { throws: 60, n: 60, w: new Float64Array(10), D: new Float64Array(100), feats: 5, dim: 10, lambda: 10, gamma: 1 })
-    set.models.set('a|single|縦投げ', { throws: 10, n: 10, w: new Float64Array(10), D: new Float64Array(100), feats: 5, dim: 10, lambda: 10, gamma: 1 })
+    // nobody has thrown anything yet
+    const none = recommend({ game: g, field: spread(), skillOf: () => buildSkill([]), iterations: 200 })
+    expect(new Set(none.map((r) => r.action.type))).toEqual(new Set(['横投げ', '低弾道飛ばし', '高弾道飛ばし']))
+    const packed = recommend({ game: g, field: initialField(), skillOf: () => buildSkill([]), iterations: 200 })
+    expect(packed.some((r) => r.action.kind === 'multi')).toBe(true)
+    // a single 飛ばし on record does not push 横投げ out
+    expect(candidateTypes({ preferredType: '低弾道飛ばし', usedTypes: ['低弾道飛ばし'] })).toEqual(['横投げ', '低弾道飛ばし', '高弾道飛ばし'])
+    // one record: its type is still offered, with the chances the model gives
+    const set = { throws: 1, n: 1, w: new Float64Array(10), D: new Float64Array(100), feats: 5, dim: 10, lambda: 10, gamma: 1 }
     const sk = buildSkill([])
-    sk.learned = { single: (t) => set.models.get(`a|single|${t}`) ?? null, multi: () => null, failTarget: () => null, failPin: () => null, spread: () => null }
-    const search = createSearch({ game: g, field: spread(), skillOf: () => sk, iterations: 200 })
-    while (!search.done) search.step(100)
-    const res = search.results()
-    expect(res.length).toBeGreaterThan(0)
-    expect(res.every((r) => r.action.type === '横投げ' && r.action.kind === 'single')).toBe(true)
-    expect(res[0].dataCount).toBe(60)
-    expect(search.excluded).toBeGreaterThan(0)
-    // no type with 50 records: nothing is suggested
-    const none = createSearch({ game: g, field: spread(), skillOf: () => buildSkill([]), iterations: 200 })
-    expect(none.done).toBe(true)
-    expect(none.results()).toEqual([])
-    expect(none.excluded).toBeGreaterThan(0)
+    sk.learned = { single: (t) => (t === '横投げ' ? set : null), multi: () => null, failTarget: () => null, failPin: () => null, spread: () => null }
+    const one = recommend({ game: g, field: spread(), skillOf: () => sk, iterations: 200 })
+    expect(one.some((r) => r.action.type === '横投げ' && r.action.kind === 'single')).toBe(true)
   })
 
   it('never offers a k本狙い that would go over 50', () => {
     const g = duel(47, 20) // needs 3
-    const res = recommend({ game: g, field: initialField(), skillOf, iterations: 20, minData: 0 })
+    const res = recommend({ game: g, field: initialField(), skillOf, iterations: 20 })
     const multi = res.filter((r) => r.action.kind === 'multi')
     expect(multi.length).toBeGreaterThan(0)
     expect(Math.max(...multi.map((r) => r.action.pins.length))).toBeLessThanOrEqual(3)
@@ -350,7 +345,7 @@ describe('a 1本狙い that wins mostly by knocking several pins is not suggeste
   const singles = (res, n) => res.filter((r) => r.action.kind === 'single' && r.action.pins[0] === n)
 
   it('pins inside the cluster are left out; the cluster is suggested as k本狙い', () => {
-    const search = createSearch({ game: duel(23, 24), field, skillOf, iterations: 1500, minData: 0 })
+    const search = createSearch({ game: duel(23, 24), field, skillOf, iterations: 1500 })
     while (!search.done) search.step(500)
     const res = search.results()
     for (const n of [10, 4]) expect(singles(res, n)).toEqual([])
@@ -360,7 +355,7 @@ describe('a 1本狙い that wins mostly by knocking several pins is not suggeste
   })
 
   it('an isolated pin that finishes the game stays, labelled 単狙い', () => {
-    const res = recommend({ game: duel(38, 30), field, skillOf, iterations: 1500, minData: 0 })
+    const res = recommend({ game: duel(38, 30), field, skillOf, iterations: 1500 })
     const twelve = singles(res, 12).find((r) => r.action.type === '横投げ')
     expect(twelve).toBeTruthy()
     expect(twelve.winFrom.single).toBeGreaterThan(twelve.winFrom.spread)

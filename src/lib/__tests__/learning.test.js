@@ -16,7 +16,6 @@ import {
   evaluation,
   relation,
   pinInputs,
-  SHOW_AT,
   targetContext,
   startValues,
   failPinStart,
@@ -134,7 +133,6 @@ describe('models from records', () => {
     expect(modelsFor(set, null).single('横投げ')).toBe(set.models.get('*|single|横投げ'))
     expect(modelsFor(set, 'B').single('横投げ')).toBeNull() // never threw it: the stand-in
     expect(modelsFor(set, 'A').spread('横投げ')).toBe(modelsFor(set, null).spread('横投げ')) // physics: shared
-    expect(SHOW_AT).toBe(50)
   })
 
   it('keeps the models in a CSV and learns on from them', () => {

@@ -3,7 +3,7 @@
 //   { type: 'data', key, users, modelsCsv }   the records and learned models
 //                                              (sent only when they changed)
 //   { type: 'search', id, game, iterations }  search this state; replies
-//       { type: 'progress', id, results, iterations, total, done, clear, excluded }
+//       { type: 'progress', id, results, iterations, total, done, clear, hidden }
 //       every PROGRESS_EVERY iterations and at the end
 //   { type: 'cancel' }                         stop the running search
 // A new search stops the one before it.
@@ -39,6 +39,7 @@ self.onmessage = async (e) => {
   if (m.type !== 'search') return
   const mine = ++job
   const game = m.game
+  const started = performance.now()
   const sk = skillsForGame(game, data.users, data.set)
   const search = createSearch({
     game,
@@ -47,7 +48,6 @@ self.onmessage = async (e) => {
     usage: sk.average.usage,
     iterations: m.iterations,
   })
-  const started = performance.now()
   let posted = -1
   for (;;) {
     if (!search.done) search.step(CHUNK)
@@ -62,7 +62,6 @@ self.onmessage = async (e) => {
         total: search.total,
         done: over,
         clear: search.clear ?? false,
-        excluded: search.excluded ?? 0, // throws left out for too little data
         hidden: search.hidden ?? 0, // 1本狙い left out: they win mostly by knocking several pins
       })
     }

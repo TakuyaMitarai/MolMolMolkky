@@ -469,11 +469,13 @@ export function seedOf(game, field) {
 }
 
 // The throw types tried on every pin: the player's two most used (other than
-// ガシャ and the 飛ばし), plus both 飛ばし — 低弾道 and 高弾道. Once enough throws
-// are recorded (`usage` = everyone's counts), a type under 1 % of them is dropped.
+// ガシャ and the 飛ばし), plus both 飛ばし — 低弾道 and 高弾道. Until two of their own
+// are known 横投げ fills in: with only a few records (say one 飛ばし) nothing but
+// 飛ばし would be left. Once enough throws are recorded (`usage` = everyone's
+// counts), a type under 1 % of them is dropped.
 export function candidateTypes(skill, usage = null) {
-  const types = [skill.preferredType, ...(skill.usedTypes ?? [])].filter((t) => t && t !== GASHA && !isFly(t))
-  const list = [...new Set(types)].slice(0, 2).concat([LOW_FLY, HIGH_FLY])
+  const own = [skill.preferredType, ...(skill.usedTypes ?? [])].filter((t) => t && t !== GASHA && !isFly(t))
+  const list = [...new Set([...own, '横投げ'])].slice(0, 2).concat([LOW_FLY, HIGH_FLY])
   if (!usage || usage.total < MIN_TOTAL_FOR_SHARE) return list
   return list.filter((t) => (usage.counts.get(t) ?? 0) / usage.total >= MIN_TYPE_SHARE)
 }

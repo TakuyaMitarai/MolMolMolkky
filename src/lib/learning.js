@@ -38,9 +38,9 @@ import { PIN_SPACING } from './field.js'
 import { RELEASE_REF, spreadPrior, stickGeometry, stickOutcomes } from './physics.js'
 import { GASHA } from './throwTypes.js'
 
-// a model's data (throws) before the throws it predicts are offered as candidates
-// (it learns from the first throw; until then the type is simply not suggested)
-export const SHOW_AT = 50
+// samples before a model's scorecard (evaluation) is shown: with fewer, the log loss
+// and the calibration say nothing. The models themselves are used from the first throw.
+export const JUDGE_AT = 50
 const HALF_LIFE = 100 // person models: a throw 100 throws ago counts half
 const LAMBDA = 4 // prior strength (toward the stand-in)
 const LAMBDA3 = 10 // the 3-class models: one surprising throw should not move them far
@@ -724,7 +724,7 @@ export function parseModelsCsv(text) {
 
 /**
  * Who uses their own models for a type: [{ name, single, multi }] with the
- * throws of each aim kind (their throws become candidates from SHOW_AT on).
+ * throws of each aim kind.
  */
 export function playersOf(set, type) {
   const by = new Map()

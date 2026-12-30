@@ -8,12 +8,11 @@
 // The first throw of a game is always a break (ガシャ), so no candidates then.
 import { computed, ref, watch } from 'vue'
 import { actionLabel, distinctTargets } from '../lib/strategy.js'
-import { SHOW_AT } from '../lib/learning.js'
 
 const props = defineProps({
   field: { type: Array, required: true },
   candidates: { type: Array, required: true }, // from the search (lib/mcts.js), best first
-  progress: { type: Object, default: null }, // { id, iterations, total, done, clear, excluded, hidden }
+  progress: { type: Object, default: null }, // { id, iterations, total, done, clear, hidden }
   opening: { type: Boolean, default: false },
 })
 const emit = defineEmits(['target'])
@@ -27,7 +26,6 @@ watch(
   () => props.progress?.id,
   () => (viewing.value = 0)
 )
-// throws whose model has fewer than SHOW_AT records are not suggested at all
 const none = computed(() => !!props.progress?.done && !top.value.length)
 const status = computed(() => {
   const p = props.progress
@@ -54,7 +52,6 @@ const pct = (p) => `${Math.round(p * 100)}`
       <header class="fc-head">
         <h3>候補</h3>
         <span class="fc-sub">勝率の高い順。タップで下の地図に印</span>
-        <span v-if="top.length && progress?.excluded" class="fc-sub">記録{{ SHOW_AT }}件未満の投げ方は除外</span>
         <span v-if="status" :class="['fc-status', 'num', { running: progress && !progress.done }]" role="status">
           {{ status }}
         </span>
@@ -78,12 +75,7 @@ const pct = (p) => `${Math.round(p * 100)}`
           </button>
         </li>
       </ol>
-      <p v-else-if="none && progress?.hidden" class="hint">
-        単狙いできる的がありません<template v-if="progress?.excluded">（記録{{ SHOW_AT }}件未満の投げ方は除外）</template>
-      </p>
-      <p v-else-if="none" class="hint">
-        候補に出せる投げ方がまだありません（記録{{ SHOW_AT }}件から）
-      </p>
+      <p v-else-if="none" class="hint">{{ progress?.hidden ? '単狙いできる的がありません' : '候補がありません' }}</p>
       <p v-else class="hint">候補を計算しています</p>
     </template>
 

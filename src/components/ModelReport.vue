@@ -5,7 +5,7 @@
 // learned. Also who uses their own model, and the models CSV.
 import { computed, onMounted, ref } from 'vue'
 import { useDataStore } from '../stores/dataStore'
-import { evaluation, playersOf, SHOW_AT } from '../lib/learning.js'
+import { evaluation, playersOf, JUDGE_AT } from '../lib/learning.js'
 
 const store = useDataStore()
 onMounted(() => store.ensureModels())
@@ -41,9 +41,7 @@ const aims = (p) =>
   [
     { label: '1本狙い', throws: p.single },
     { label: '複数ピン狙い', throws: p.multi },
-  ]
-    .filter((a) => a.throws > 0)
-    .map((a) => ({ ...a, ready: a.throws >= SHOW_AT }))
+  ].filter((a) => a.throws > 0)
 
 const pct = (v) => Math.round(v * 100)
 const better = (e) => (e.logLossStart ? Math.round((1 - e.logLossModel / e.logLossStart) * 100) : 0)
@@ -131,7 +129,6 @@ const baseDate = computed(() => {
           <b>{{ p.name }}</b>
           <span v-for="a in aims(p)" :key="a.label" class="aim">
             <span class="num">{{ a.label }} {{ a.throws }}投</span>
-            <span :class="['tag', { outline: !a.ready }]">{{ a.ready ? '候補に出る' : `候補まであと${SHOW_AT - a.throws}投` }}</span>
           </span>
         </li>
       </ul>
@@ -142,7 +139,7 @@ const baseDate = computed(() => {
         <h3>{{ c.title }}</h3>
         <p class="what">{{ c.what }}</p>
       </header>
-      <p v-if="!c.e || c.e.n < SHOW_AT" class="few">まだ記録が少なく、評価できません（{{ c.e ? c.e.n : 0 }}/{{ SHOW_AT }}件）</p>
+      <p v-if="!c.e || c.e.n < JUDGE_AT" class="few">まだ記録が少なく、評価できません（{{ c.e ? c.e.n : 0 }}/{{ JUDGE_AT }}件）</p>
       <template v-else>
         <dl class="nums">
           <div>

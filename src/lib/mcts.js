@@ -37,9 +37,9 @@
 // best three targets have their tries and the best one is ahead of every other
 // target by 3 standard errors (other types at the same target may stay close).
 //
-// Candidates: only throws whose model has at least SHOW_AT (50) throws of data
-// — the thrower's own model, or everyone's for a guest (`minData`; the tests
-// pass 0). The rest are left out; with none left there is no suggestion.
+// Candidates are offered from the first throw on. A model starts from the
+// stand-in formula and is corrected by every throw (lib/learning.js), so a
+// player with few records gets close to an average player's chances.
 //
 // The prior at the root: every candidate (1本狙い at each pin and type, k本狙い at
 // the best groups) is first played FIRST_DRAWS times for one throw only (the
@@ -70,7 +70,6 @@ import {
   reasonFor,
 } from './strategy.js'
 import { evaluate, finishOf, quickActions, quickThrow } from './lookahead.js'
-import { SHOW_AT } from './learning.js'
 
 export const DEFAULT_ITERATIONS = 15000 // at most; it stops sooner once the best throw is clear
 const CHECK_EVERY = 500
@@ -165,8 +164,8 @@ function signature(s, gain, skillOf) {
  * upcoming thrower (k = 0 is whoever throws next for it).
  * Returns { step(n), results(), iterations, total, done }.
  */
-export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERATIONS, seed, usage = null, minData = SHOW_AT }) {
-  const empty = { step() {}, results: () => [], iterations: 0, total: 0, done: true, excluded: 0, hidden: 0 }
+export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERATIONS, seed, usage = null }) {
+  const empty = { step() {}, results: () => [], iterations: 0, total: 0, done: true, hidden: 0 }
   if (!game || game.isFinished || !field?.length) return empty
   const cur = game.currentTeamIndex
   const base = makeState(game, field)
@@ -178,12 +177,7 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
   const hasOpp = opp !== cur
   const oppBefore = hasOpp ? finishChance(base, opp, skillOf(opp, 0)) : 0
   const typeOrder = candidateTypes(mySkill, usage)
-  // how much data the model behind a throw has (the thrower's own, or everyone's for a guest)
-  const dataOf = (a) => (a.kind === 'multi' ? mySkill.learned?.multi(a.type) : mySkill.learned?.single(a.type))?.throws ?? 0
-  const offered = candidateActions(field, mySkill, usage, TARGET - base.scores[cur])
-  const enough = offered.filter((a) => dataOf(a) >= minData)
-  if (!enough.length) return { ...empty, excluded: offered.length }
-  const actions = pruneGroups(enough, base, mySkill)
+  const actions = pruneGroups(candidateActions(field, mySkill, usage, TARGET - base.scores[cur]), base, mySkill)
   if (!actions.length) return empty
 
   // ----- the root: one throw of every candidate, with the same random numbers -----
@@ -251,7 +245,7 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       hidden += 1
     }
   }
-  if (!actions.length) return { ...empty, excluded: offered.length - enough.length, hidden }
+  if (!actions.length) return { ...empty, hidden }
 
   const root = { N: 0, W: new Float64Array(T), children: [] }
   root.prior = softmax(
@@ -434,7 +428,6 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       const spreads = !multi && spreadsForWins(by, f.outcome)
       return {
         spreads,
-        dataCount: dataOf(action),
         action,
         winFrom,
         visits,
@@ -481,7 +474,6 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
       return done
     },
     total: iterations,
-    excluded: offered.length - enough.length, // left out for too little data
     /** 1本狙い left out because they win mostly by knocking several pins */
     get hidden() {
       return hidden + lastHidden
@@ -497,8 +489,8 @@ export function createSearch({ game, field, skillOf, iterations = DEFAULT_ITERAT
 }
 
 /** Run a whole search at once and rank the candidates (the tests and a fallback without workers). */
-export function recommend({ game, field, skillOf, iterations = DEFAULT_ITERATIONS, seed, usage = null, minData = SHOW_AT }) {
-  const search = createSearch({ game, field, skillOf, iterations, seed, usage, minData })
+export function recommend({ game, field, skillOf, iterations = DEFAULT_ITERATIONS, seed, usage = null }) {
+  const search = createSearch({ game, field, skillOf, iterations, seed, usage })
   while (!search.done) search.step(1000)
   return search.results()
 }
